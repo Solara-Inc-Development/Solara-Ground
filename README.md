@@ -2,7 +2,7 @@
 
 An open-source **Minecraft: Java Edition** client written in native Rust (`wgpu` + `winit`), focused on maximum FPS, low input latency, compact memory usage, and zero garbage-collection stutters.
 
-> **Status:** Active development (Phases 0–10 playable survival client complete across **11 modular crates**: MC `26.3` online-mode protocol, `rayon` parallel chunk decoding + 2D greedy voxel mesher, single-VBO GPU Mega-Buffer + `multi_draw_indexed_indirect`, `16x16` 2D texture array, 5-biome block colors, water swimming & ladder climbing, interactive open/closed doors & beds, `F5` third-person camera, 8 3D Overworld mobs + 3D flying arrows, 3D block-break particles & rain streaks, Status Potion Effect HUD badges & Night Vision, Armor HUD & XP bar, `E` Inventory/Crafting GUI, `T`/`/` live Chat & Command bar, and WAV/OS spatial audio).
+> **Status:** Active development — **Phases 0–10 Complete** across **11 modular crates** (`24/24` automated tests passing on Linux & Windows): MC `26.3` (`777`) online-mode protocol, `rayon` parallel chunk decoding + 2D greedy voxel mesher, single-VBO GPU Mega-Buffer + `multi_draw_indexed_indirect`, `16x16` 2D texture array, 5-biome block colors, water swimming & ladder climbing, interactive open/closed doors & beds, `F5` third-person camera, 8 3D Overworld mobs + 3D flying arrows, 3D block-break particles & rain streaks, Status Potion Effect HUD badges & Night Vision, Armor HUD & XP bar, `E` Inventory/Crafting GUI, `T`/`/` live Chat & Command bar, and WAV/OS spatial audio.
 > **Target Minecraft Version:** Java Edition **26.3** (*Wilderness Bound*, protocol **`777`**)
 > **Supported Platforms:** Windows & Linux (Vulkan / DirectX 12)
 
@@ -25,8 +25,19 @@ An open-source **Minecraft: Java Edition** client written in native Rust (`wgpu`
 - `crates/ground-particles` — Lightweight 3D voxel block-break bursts, combat hit sparks & Overworld falling rain streaks
 - `crates/ground-render` — `wgpu` + `winit` single-VBO Mega-Buffer + `multi_draw_indexed_indirect` renderer, `16x16` 2D texture array, 8 3D Overworld mobs, `F5` third-person camera, 3D particles/rain & FPS mouse-look
 - `crates/ground-client` — `solara-ground` client binary (`SessionConfig` with redacted token handling + live multiplayer bridge)
-- `docs/` & `packaging/` — Architecture, GPU pipeline, EULA compliance docs & desktop entry
 - `tools/mc-codegen` — Code generator from Mojang official `--reports` JSON
+
+## Documentation Index
+
+- [ARCHITECTURE.md](./ARCHITECTURE.md) — Internal multi-crate architecture & GPU pipeline
+- [FEATURES.md](./FEATURES.md) — Implemented, partial, and planned feature matrix
+- [PHASES.md](./PHASES.md) — Complete `Phase 0` – `Phase 30` development tracker
+- [ROADMAP.md](./ROADMAP.md) — Long-term 4-stage Vanilla `26.3` parity & optimization roadmap
+- [DECISIONS.md](./DECISIONS.md) — Technical Architecture Decision Records (ADRs)
+- [TESTING.md](./TESTING.md) — Build/lint/test commands, `24/24` test breakdown & CI validation
+- [SECURITY.md](./SECURITY.md) — Credential hygiene, packet/asset isolation & disclosure policy
+- [BRANDING.md](./BRANDING.md) — Solara brand guidelines & Mojang EULA compliance
+- [CHANGELOG.md](./CHANGELOG.md) — Chronological milestone & commit history
 
 ## Building & Testing
 

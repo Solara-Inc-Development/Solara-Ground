@@ -1,0 +1,53 @@
+# FEATURES.md — Solara-Ground Feature Matrix
+
+> **Target Minecraft Version:** Java Edition **`26.3`** (*Wilderness Bound*, Protocol **`777`**)  
+> **Current Baseline:** `Phase 10 Complete`
+
+---
+
+## 1. Implemented & Verified Features (`Phases 0–10`)
+
+### Protocol, Authentication & Asset Safety
+- [x] Connects to standard MC `26.3` (`777`) servers (Vanilla, Paper, Purpur, Velocity/BungeeCord, `Solara-Sky`)
+- [x] Server List Ping CLI mode (`--ping <host:port>`)
+- [x] Online-mode authentication (`SessionConfig` with redacted token debug, RSA key exchange, Mojang `sessionserver` join, `AES-128-CFB8` stream cipher)
+- [x] `Configuration` state (`minecraft:core` `26.3` known-pack negotiation, registry & tag sync)
+- [x] Runtime local Mojang `16x16` PNG texture resolver (`--assets-dir`) + clean-room procedural color fallback
+
+### Voxel GPU Renderer, Sky & Lighting
+- [x] Multithreaded `rayon` `24`-section chunk decoding + 2D Greedy Mesher (`8`-byte `VoxelVertex`)
+- [x] Single-VBO GPU `Mega-Buffer` + camera frustum culling + `multi_draw_indexed_indirect`
+- [x] Dynamic Overworld Day / Sunset / Night sky, horizon fog & sunlight transitions (`26.3` `WorldClock` `SET_TIME`)
+- [x] `4`-bit Sky Light + warm Block Light (`torch`, `glowstone`) + live chunk light updates
+- [x] `5`-biome block color palette (`Plains`, `Forest`, `Desert`, `Snowy Taiga`, `Rocky Peaks`) + `red_bed` & `white_wool`
+
+### Physics, Camera, 3D Entities & Particles
+- [x] FPS mouse-look, Survival `WASD` walking/sprinting, `Space` jumping, `F` fly toggle & `F5` third-person camera
+- [x] AABB collision physics, water buoyancy & `Space` swimming, `ladder` climbing/descent & open `oak_door` pass-through
+- [x] 3D DDA block raycasting + `12`-edge block target wireframe box + first-person swinging hand/item
+- [x] `3D` multiplayer players, `8` Overworld mob models (`Pig`, `Cow`, `Sheep`, `Chicken`, `Zombie`, `Skeleton`, `Spider`, `Creeper`), spinning `3D` dropped items & flying `3D` Arrows
+- [x] `3D` voxel block-break particle bursts (`LEVEL_EVENT` `2001`), melee hit sparks & Overworld falling Rain streaks
+
+### Pixel-Font HUD, Inventory, Chat & Audio
+- [x] Clean-room `5x7` ASCII pixel-font HUD (`10` Hearts, `10` Silver Armor icons, `10` Hunger icons, green XP bar + level counter, `9`-slot hotbar with stack counts, crosshair & F3-lite telemetry)
+- [x] Top-right Status Potion Effect badges with countdown timers, `Speed` (`1.20x`) movement boost & `Night Vision` bright night shader
+- [x] Interactive `E` `36`-slot Inventory + `[X]` hotbar equip + `[1..9]` one-press Survival Quick-Crafting
+- [x] Live `T`/`/` Chat & Command typing bar with `Tab` server auto-completion, Death/Respawn overlay (`R`), `Esc` Pause menu & `16`-bit RIFF/WAVE spatial audio (`ground-audio`)
+
+---
+
+## 2. Partially Implemented Mechanics (Scoped for Upcoming Phases)
+
+- **Container GUIs:** Currently uses the keyboard-driven `E` overlay; full mouse drag/drop `OPEN_SCREEN` / `CONTAINER_CLICK` screens arrive in **Phase 12**.
+- **Block Geometry:** Non-cube blocks currently use tinted voxel cells; full JSON `models/block/*.json` non-cube meshes arrive in **Phase 13**.
+- **Mining & Durability:** Left-click currently dispatches immediate break packets; block-hardness hold timers, `0..9` crack stages, durability bars, and `Shift` sneak ledge-guard arrive in **Phase 11**.
+
+---
+
+## 3. Planned Features (`Phases 11–30`)
+
+See [PHASES.md](./PHASES.md) and [ROADMAP.md](./ROADMAP.md) for the complete `20`-phase plan to reach **100% Vanilla `26.3` client parity** and extreme Rust/GPU optimization.
+
+---
+
+> **NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.**

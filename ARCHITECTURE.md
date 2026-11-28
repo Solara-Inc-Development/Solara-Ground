@@ -1,0 +1,51 @@
+# ARCHITECTURE.md — Solara-Ground Technical Architecture
+
+`Solara-Ground` is a standalone, modular **11-crate** Cargo workspace implementing a native Rust (`wgpu` + `winit`) game client for **Minecraft: Java Edition `26.3` (protocol `777`)**.
+
+---
+
+## 1. Crate Dependency & Layer Map
+
+```mermaid
+flowchart TD
+    Data["ground-data (Generated 26.3 Registries)"] --> Proto["ground-protocol (Online Auth, Crypto, Packets)"]
+    Data --> Effects["ground-effects (Active Potion Buffs & Timers)"]
+    Data --> Prog["ground-progression (Armor Defense & XP State)"]
+    Data --> World["ground-world (Chunks, Lighting, Greedy Mesher, Physics)"]
+    Proto --> World
+    Ui["ground-ui (5x7 Pixel Font, HUD, Inventory & Chat)"] --> Render["ground-render (wgpu Mega-Buffer, 3D Entities, Shaders)"]
+    Part["ground-particles (3D Break Bursts, Sparks & Rain)"] --> Render
+    Effects --> Render
+    Prog --> Render
+    World --> Render
+    Audio["ground-audio (16-Bit PCM WAV Spatial Audio)"] --> Client["ground-client (SessionConfig & Multiplayer Runtime)"]
+    Proto --> Client
+    Render --> Client
+```
+
+### Workspace Crates
+| Crate | Responsibility |
+| :--- | :--- |
+| `crates/ground-data` | Generated clean-room MC `26.3` numeric tables (`1,658` items, `161` entity types + hitboxes, `1,991` sounds, `128` particles, `40` mob effects). |
+| `crates/ground-effects` | Client-side active Status Potion Effect tracker (`Speed` `1.20x` movement boost, `Night Vision` shader boost, HUD countdown badges). |
+| `crates/ground-progression` | Equipped Armor defense calculator (`SET_PLAYER_INVENTORY` slots `36..=39`) and Player Experience (`SET_EXPERIENCE`) state. |
+| `crates/ground-protocol` | `VarInt`, network NBT, zlib framing, online-mode RSA + Mojang session join + `AES-128-CFB8` stream encryption, and Play/Survival client codecs. |
+| `crates/ground-world` | `24`-section bit-packed chunk decoder, `SectionLight` nibbles, `rayon` parallel 2D Greedy Mesher (`8`-byte `VoxelVertex`), AABB collision/water/ladder physics, DDA block raycaster, and `LocalMojangAssets` PNG resolver. |
+| `crates/ground-ui` | Clean-room `5x7` ASCII bitmap pixel font, `10` Hearts, `10` Silver Armor icons, `10` Hunger icons, XP bar, `9`-slot hotbar, `E` `36`-slot Inventory & Quick-Crafting screen, `T`/`/` Chat bar, and `Esc` Pause menu. |
+| `crates/ground-audio` | Clean-room procedural `16`-bit RIFF/WAVE PCM SFX synthesizer, spatial attenuation, and non-blocking OS audio playback worker. |
+| `crates/ground-particles` | Lightweight 3D voxel block-break bursts, melee combat sparks, and Overworld falling rain streaks. |
+| `crates/ground-render` | `wgpu` + `winit` Vulkan/DX12 pipeline, single-VBO `Mega-Buffer` sub-allocator, frustum culling + `multi_draw_indexed_indirect`, `16x16` 2D texture array, `8` 3D Overworld mob models, `3D` arrows/drops, and `F5` third-person camera. |
+| `crates/ground-client` | `solara-ground` binary entrypoint, redacted `SessionConfig` interface, and async-to-render bridge. |
+| `tools/mc-codegen` | Offline code generator reading official Mojang `--reports` JSON outputs. |
+
+---
+
+## 2. Non-Blocking Concurrency & GPU Pipeline
+
+1. **Async Network Worker (`tokio`):** Handles TCP framing, `AES-128-CFB8` stream decryption, and zlib decompression off the render thread, forwarding typed world/entity events over lock-free channels.
+2. **Parallel Chunk Meshing (`rayon`):** Decodes `24`-section paletted chunks and merges coplanar faces via 2D Greedy Meshing into tightly packed **`8`-byte `VoxelVertex`** buffers on background worker threads.
+3. **Single-VBO GPU Mega-Buffer (`wgpu`):** Sub-allocates chunk meshes inside a unified GPU buffer and submits visible frustum-culled chunks via `multi_draw_indexed_indirect` with zero per-frame vertex buffer re-allocations.
+
+---
+
+> **NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.**

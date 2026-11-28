@@ -1,0 +1,54 @@
+# CHANGELOG.md — Solara-Ground Development History
+
+All notable milestones, architectural additions, and verified changes in `Solara-Ground` are documented in this file.
+
+---
+
+## [Unreleased — Phase 10 Baseline + Full Documentation Suite] — 2026-11-28
+### Added
+- Added complete public documentation suite (`ARCHITECTURE.md`, `DECISIONS.md`, `FEATURES.md`, `PHASES.md`, `ROADMAP.md`, `SECURITY.md`, `BRANDING.md`, `CHANGELOG.md`, `TESTING.md`) and updated `README.md` doc links.
+
+---
+
+## [Phase 10 — Potion Effect HUD, Speed Boost, Night Vision & Beds] — 2026-11-28 (`ab456e7`)
+### Added
+- Created crate #11 `crates/ground-effects` (`src/lib.rs`) tracking active `Speed`, `Strength`, `Regeneration`, `Resistance`, and `Night Vision` buffs (`s2c::UPDATE_MOB_EFFECT` `0x87` & `s2c::REMOVE_MOB_EFFECT` `0x4F`).
+- Added top-right HUD potion effect badges with live countdown timers, `Speed` `1.20x` walk/sprint multiplier, `Night Vision` sky/sunlight shader boost, and `red_bed`/`white_wool` block colors.
+- Expanded test suite to **`24/24`** passing tests; verified green on Linux & Windows CI (`Run 46103336962`).
+
+---
+
+## [Phase 9 — Armor HUD, XP Bar, 3D Flying Arrows, Ladders & Open Doors] — 2026-11-28 (`426505c`)
+### Added
+- Created crate #10 `crates/ground-progression` (`src/lib.rs`) for equipped Leather/Iron/Diamond armor defense (`SET_PLAYER_INVENTORY` slots `36..=39`) and player XP (`s2c::SET_EXPERIENCE` `0x69`).
+- Rendered `10` Silver Armor HUD icons, green XP progress bar + level counter, and `3D` flying `ARROW` models.
+- Added `ladder` climbing (`+3.6 m/s` / `-2.0 m/s`), open `oak_door` physics pass-through, and `BowShoot` / `LevelUp` WAV SFX (`23/23` tests).
+
+---
+
+## [Phase 8 — 3D Particles, Weather Rain, Water Swimming, 8 Mobs & `F5` Camera] — 2026-11-28 (`38beb39`)
+### Added
+- Created crate #9 `crates/ground-particles` (`3D` voxel block-break bursts, melee hit sparks & falling Rain streaks).
+- Expanded 3D entity renderer to `8` Overworld mobs (`Pig`, `Cow`, `Sheep`, `Chicken`, `Zombie`, `Skeleton`, `Spider`, `Creeper`), added `5`-biome block colors, water buoyancy & `Space` swimming, and `F5` third-person camera toggle (`21/21` tests).
+
+---
+
+## [Phase 7 — Playable Survival Client, `E` Inventory GUI, `T` Chat Bar, Day/Night Sky & WAV Audio] — 2026-11-27 (`13b3d7a` / `8e0d23b`)
+### Added
+- Added interactive `E` `36`-slot Inventory & `[1..9]` Quick-Crafting overlay, live `T`/`/` Chat & Command typing bar with `Tab` server auto-complete, dynamic `26.3` `WorldClock` Day/Sunset/Night sky & fog shader, `3D` spinning `ITEM` drop cubes, first-person swinging hand/item, Survival walking (`F` fly toggle), Death/Respawn overlay, and `16`-bit RIFF/WAVE OS audio worker (`19/19` tests).
+
+---
+
+## [Phase 6 — Modular 8-Crate Client, Data Registries, Pixel-Font UI, 3D Mobs & Spatial Audio] — 2026-11-26 (`b1a9f4b`)
+### Added
+- Split client into modular crates (`ground-data`, `ground-ui`, `ground-audio`, `ground-render`), generated MC `26.3` registries (`1,658` items, `161` entities, `1,991` sounds, `128` particles, `40` effects), and added `5x7` ASCII pixel-font HUD, `10` Hearts, `10` Hunger icons, initial 3D mobs, 12-edge block outline box, and FPS mouse-look (`19/19` tests).
+
+---
+
+## [Phases 0–5 — Protocol `777`, Online Auth, Greedy Mesher & `wgpu` Mega-Buffer] — 2026-11-25 (`3fc3b23` → `e10a85c`)
+### Added
+- Initialized standalone `Solara-Ground` Cargo workspace, MC `26.3` (`777`) online-mode protocol (`SessionConfig`), `rayon` parallel chunk decoding + 2D greedy mesher (`8`-byte vertices), single-VBO GPU Mega-Buffer + `multi_draw_indexed_indirect`, `16x16` PNG/procedural 2D texture array, AABB physics, 3D DDA raycasting, atmospheric fog, and Linux/Windows GitHub Actions CI.
+
+---
+
+> **NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.**
