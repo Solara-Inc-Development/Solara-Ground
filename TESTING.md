@@ -60,9 +60,9 @@ cargo build --release --bin solara-ground
 
 ---
 
-## 4. Known Scope Limitations (Tracked for Phases `11–30`)
+## 4. Known Scope Limitations (Tracked for Phases `11–45`)
 
-- Full mouse drag/drop `CONTAINER_CLICK` container screens, JSON non-cube block models, block-hardness mining timers, durability bars, `Shift` sneak ledge-guard, `.ogg` Vorbis streaming audio, and **Solara Launcher** integration are planned in `PHASES.md` (`Phases 11–30`) and are not marked complete yet.
+- Full mouse drag/drop `CONTAINER_CLICK` container screens, JSON non-cube block models, block-hardness mining timers, durability bars, `Shift` sneak ledge-guard, `.ogg` Vorbis streaming audio, and **Solara Launcher** integration are planned in `PHASES.md` (`Phases 11–45`) and are not marked complete yet.
 
 ---
 

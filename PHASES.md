@@ -1,9 +1,12 @@
-# PHASES.md — Solara-Ground Development Phases (`Phase 0` – `Phase 30`)
+# PHASES.md — Solara-Ground Development Phases (`Phase 0` – `Phase 45`)
 
-> **Overall Progress:** `11 / 31` Milestones (`Phases 0–10` Complete; `Phases 11–30` Planned)  
-> **Target:** 100% Complete, Ultra-Optimized Vanilla Minecraft: Java Edition `26.3` (`777`) Client
+> **Overall Progress:** `11 / 46` Phases (`Phases 0–10` Complete; `Phases 11–45` Planned)  
+> **Structure:** `7` Stages (`Stage 0` – `Stage 6`) — **Playable-First**: Stage 1 delivers a fully playable client before later stages add more content.  
+> **Target:** Complete, optimized Vanilla Minecraft: Java Edition `26.3` (`777`) client
 
 ---
+
+## Stage 0 — Core Engine & Survival Foundation (`Phases 0–10`) — COMPLETE
 
 | Phase | Title | Status | Commit / Notes |
 | :--- | :--- | :--- | :--- |
@@ -18,26 +21,71 @@
 | **Phase 8** | `3D` Particles, Weather Rain, Water Swimming, `8` 3D Mobs & `F5` Third-Person Camera | **Completed** | `38beb39` |
 | **Phase 9** | Silver Armor HUD, Green XP Bar, `3D` Flying Arrows, Ladder Climbing & Open Doors | **Completed** | `426505c` |
 | **Phase 10** | Status Potion Effect HUD Badges, `Speed` Boost, `Night Vision` Shader & Bed Colors | **Completed** | `ab456e7` |
-| **Phase 11** | Block-Hardness Mining Timer, `0..9` Crack Overlay, Durability Bars & `Shift` Sneak Ledge-Guard | Planned | Next (on approval) |
-| **Phase 12** | Interactive Mouse Container GUIs (`OPEN_SCREEN` / `CONTAINER_CLICK` Drag-Drop Windows) | Planned | Stage 1 |
-| **Phase 13** | Local Official JSON `blockstates`/`models` Non-Cube Mesher & Full Texture Atlas | Planned | Stage 1 |
-| **Phase 14** | Sloped Flowing Water/Lava (`0..7`) Mesher, Underwater Fog, Oxygen HUD & Buckets | Planned | Stage 1 |
-| **Phase 15** | Enchanting Table, Anvil & Grindstone Screens + GPU Enchanted Glint Shader | Planned | Stage 1 |
-| **Phase 16** | Redstone Wire Tinting/Connections (`0..15`), Repeaters, Comparators, Switches & Lamps | Planned | Stage 2 |
-| **Phase 17** | Smooth Piston Extension Rendering, Hopper/Dispenser Screens & TNT Explosion Particles | Planned | Stage 2 |
-| **Phase 18** | Interactive `1,200+` Recipe Book UI, Stonecutter, Loom & Smithing Armor Trim Rendering | Planned | Stage 2 |
-| **Phase 19** | Crop Growth Models, Tamed Pet Collars/Leads & `3D` Fishing Bobber + Line Renderer | Planned | Stage 2 |
-| **Phase 20** | Boat, Minecart/Rail, Horse/Camel Mount Camera & **Elytra Flight + Firework Visuals** | Planned | Stage 2 |
-| **Phase 21** | Brewing Stand GUI, All `40` Vanilla Effect Icons, Splash Clouds & Tipped Arrows | Planned | Stage 2 |
-| **Phase 22** | Nether Portal Shader, Nether Fog/Sky, Wither Bossbar/Model & Beacon Sky Beams | Planned | Stage 3 |
-| **Phase 23** | End Starfield Sky, **Ender Dragon** Multi-Part Rig, Crystal Beams & Shulker Animations | Planned | Stage 3 |
-| **Phase 24** | Full `50+` Biome Color Maps & Cave Ambience (`Lush`, `Dripstone`, `Deep Dark`) | Planned | Stage 3 |
-| **Phase 25** | Villager Trading GUI, Raid Bossbars, `Evoker` Fangs & `Totem of Undying` Animation | Planned | Stage 3 |
-| **Phase 26** | Conduit/Guardian Lasers, Held Map Canvas, `Warden` Animations & Trial Chamber/`Mace` Visuals | Planned | Stage 3 |
-| **Phase 27** | All `161` Animated Entity Models, Player Skins/Capes, Crossbows/Tridents & `128` Particles | Planned | Stage 4 |
-| **Phase 28** | `.ogg` Vorbis Streaming 3D Audio, Advancements UI, Stats, Scoreboards, Signs & Books | Planned | Stage 4 |
-| **Phase 29** | Full `F3` Diagnostics Graph, Resource Pack Switcher, Spectator Modes & Full Options Menu | Planned | Stage 4 |
-| **Phase 30** | Smooth Lighting (AO), Hi-Z GPU Occlusion Culling, Zero-Alloc Frame Loop & `solara-launcher` Link | Planned | Stage 4 |
+
+## Stage 1 — Fully Playable Client (`Phases 11–18`) — FIRST PRIORITY
+
+| Phase | Title | Status |
+| :--- | :--- | :--- |
+| **Phase 11** | Block-Hardness Mining Timer, `0..9` Crack Overlay, Durability Bars & `Shift` Sneak Ledge-Guard | Planned (next, on approval) |
+| **Phase 12** | Interactive Mouse Container GUIs (`OPEN_SCREEN` / `CONTAINER_CLICK` drag-drop, split, shift-click, tooltips) | Planned |
+| **Phase 13** | Recipe Book Sidebar (search, craftable filter, one-click auto-fill) | Planned |
+| **Phase 14** | Runtime JSON `blockstates`/`models` Mesher, Stitched Texture Atlas, Biome Tinting & Smooth Lighting (AO) | Planned |
+| **Phase 15** | Sloped Flowing Water/Lava Mesher, Underwater Fog, Oxygen HUD, Fire Overlay & Buckets | Planned |
+| **Phase 16** | Pure-Rust `.ogg` Streaming 3D Audio (`sounds.json`) & `64x64` Player Skins/Capes | Planned |
+| **Phase 17** | Title Screen (Singleplayer via local server + Multiplayer server list), Options/Keybinds Menu & `F3` Debug Screen | Planned |
+| **Phase 18** | Enchanting, Anvil & Grindstone Screens, Enchanted Glint Shader, XP Orbs, Crop Stages & Baby Mob Models | Planned |
+
+## Stage 2 — Beat-the-Game Progression: Nether, End, Bosses & Mobility (`Phases 19–25`)
+
+| Phase | Title | Status |
+| :--- | :--- | :--- |
+| **Phase 19** | Brewing Stand GUI, All `40` Effect Icons, Splash/Lingering Clouds & Tipped Arrows | Planned |
+| **Phase 20** | Boat, Minecart & Rail Meshes, Mount Controls/Camera, Leads & 3D Fishing Bobber + Line | Planned |
+| **Phase 21** | Nether Portal Shader & Transition, Nether Fog/Lighting & Biome Particles | Planned |
+| **Phase 22** | Wither Model + Bossbar, Nether Mob Models, Smithing GUI + Armor Trims & Beacon Beam | Planned |
+| **Phase 23** | End Starfield Sky, Multi-Part **Ender Dragon** Rig, End Crystal Beams & Death Rays | Planned |
+| **Phase 24** | Shulker Animations, Shulker Box GUI, **Elytra Flight Camera + Wing Animation** & Fireworks | Planned |
+| **Phase 25** | Advancements Screen + Toasts, Statistics Screen, Hardcore Hearts & Spectator Camera | Planned |
+
+## Stage 3 — Redstone Visuals & Automation (`Phases 26–29`)
+
+| Phase | Title | Status |
+| :--- | :--- | :--- |
+| **Phase 26** | Redstone Wire Connections + `0..15` Tinting, Repeater/Comparator/Lever/Button/Lamp States | Planned |
+| **Phase 27** | Smooth Piston Extension/Retraction Rendering | Planned |
+| **Phase 28** | Hopper, Dispenser/Dropper & Crafter GUIs, Note Particles | Planned |
+| **Phase 29** | Primed TNT, Explosion Particles, Falling Block Entities & Armor Stand Rendering | Planned |
+
+## Stage 4 — Full World Visuals: Biomes, Villages, Raids & Structures (`Phases 30–36`)
+
+| Phase | Title | Status |
+| :--- | :--- | :--- |
+| **Phase 30** | Full `64+` Biome Color Maps & Ambient Particles (spores, petals, drips, ash) | Planned |
+| **Phase 31** | Spawner Mini-Mob + Flames, Amethyst Effects & Structure Visuals | Planned |
+| **Phase 32** | Villager Trading GUI & `15` Profession Outfit Layers | Planned |
+| **Phase 33** | Raid Bossbar, Evoker Fangs, Crossbow Animations & **Totem of Undying** Effect | Planned |
+| **Phase 34** | Kelp/Coral Sway, Guardian Lasers, Riptide Animation & Elder Guardian Overlay | Planned |
+| **Phase 35** | Darkness Shader, Sculk Vibration Particles & Animated **Warden** | Planned |
+| **Phase 36** | Vault Animations, Breeze/Wind Charge Visuals, **Mace** & `26.3` Assets | Planned |
+
+## Stage 5 — Complete Content, Creative & Packs (`Phases 37–42`)
+
+| Phase | Title | Status |
+| :--- | :--- | :--- |
+| **Phase 37** | All `161/161` Animated Entity Models & All `128/128` Particle Types | Planned |
+| **Phase 38** | Sign Editor + 3D Text, Book UI, Map Canvas, Banners, Loom/Stonecutter/Cartography GUIs & Bundles | Planned |
+| **Phase 39** | Creative Inventory (tabs, search, saved hotbars), Spyglass, Item Frames & Paintings | Planned |
+| **Phase 40** | Scoreboard Sidebar, Tab List, Titles/Actionbar & World Border Shader | Planned |
+| **Phase 41** | Resource Pack Selector (hot reload), Language Files & Unicode Font Atlas | Planned |
+| **Phase 42** | Server Resource Pack Prompt (SHA-1 verified) & Custom Payload Channel Hooks | Planned |
+
+## Stage 6 — Extreme Optimization & Launcher Release (`Phases 43–45`)
+
+| Phase | Title | Status |
+| :--- | :--- | :--- |
+| **Phase 43** | Network Packet Batching & Low-Memory Distant Chunk Storage | Planned |
+| **Phase 44** | Hi-Z GPU Occlusion Culling, SIMD Meshing, Persistent Staging Ring-Buffer & Zero-Alloc Frame Loop | Planned |
+| **Phase 45** | Server Compatibility Suite (Vanilla / Paper / Velocity / Solara-Sky) & **Solara Launcher** Integration | Planned |
 
 ---
 

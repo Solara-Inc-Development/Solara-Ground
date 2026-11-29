@@ -24,6 +24,18 @@ This document records key technical decisions and the engineering reasoning behi
 - **Decision:** Load official `.png` textures and game assets at runtime from the player's local official game directory (`--assets-dir`), with clean-room procedural color/PCM audio fallbacks when absent.
 - **Reasoning:** Ensures 100% Mojang EULA compliance and allows headless CI builds on Linux and Windows to run with zero copyrighted files in the repository.
 
+## ADR-006: Playable-First 7-Stage / 46-Phase Roadmap
+- **Decision (2026-11-29):** Re-plan from `Phase 0–30` to `Phase 0–45`, grouped into `Stage 0`–`Stage 6`. Stage 1 (`Phases 11–18`) is reserved for everything needed for a fully playable client (mining, mouse container screens, recipe book, real block models + smooth lighting, fluids, `.ogg` audio, skins, title/options menus, singleplayer, enchanting) before dimensions, redstone, and long-tail content.
+- **Reasoning:** Delivers a usable client early and keeps each phase small enough to test and CI-verify.
+
+## ADR-007: Singleplayer via a Separate Local Server Process
+- **Decision:** Singleplayer will launch a separately installed local server binary bound to `127.0.0.1` and connect to it over the standard protocol, instead of embedding server code in this repository.
+- **Reasoning:** Keeps this repository self-contained with zero cross-repository code dependencies, while matching how Vanilla runs an internal server.
+
+## ADR-008: Clean-Room Only — No Code From Other Reimplementations of Uncertain Provenance
+- **Decision:** Do not import or port source code from third-party Minecraft reimplementations whose provenance may include decompiled Mojang code, regardless of their stated open-source license. General-purpose crates from `crates.io` remain allowed.
+- **Reasoning:** An open-source license on a derivative work does not remove Mojang's rights; importing such code could taint this project and expose it to takedown.
+
 ---
 
 > **NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.**

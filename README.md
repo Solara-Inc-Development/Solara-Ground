@@ -31,8 +31,8 @@ An open-source **Minecraft: Java Edition** client written in native Rust (`wgpu`
 
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — Internal multi-crate architecture & GPU pipeline
 - [FEATURES.md](./FEATURES.md) — Implemented, partial, and planned feature matrix
-- [PHASES.md](./PHASES.md) — Complete `Phase 0` – `Phase 30` development tracker
-- [ROADMAP.md](./ROADMAP.md) — Long-term 4-stage Vanilla `26.3` parity & optimization roadmap
+- [PHASES.md](./PHASES.md) — Complete `Phase 0` – `Phase 45` development tracker (7 stages)
+- [ROADMAP.md](./ROADMAP.md) — Long-term 7-stage, playable-first Vanilla `26.3` parity & optimization roadmap
 - [DECISIONS.md](./DECISIONS.md) — Technical Architecture Decision Records (ADRs)
 - [TESTING.md](./TESTING.md) — Build/lint/test commands, `24/24` test breakdown & CI validation
 - [SECURITY.md](./SECURITY.md) — Credential hygiene, packet/asset isolation & disclosure policy

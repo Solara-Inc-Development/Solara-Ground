@@ -39,14 +39,14 @@
 ## 2. Partially Implemented Mechanics (Scoped for Upcoming Phases)
 
 - **Container GUIs:** Currently uses the keyboard-driven `E` overlay; full mouse drag/drop `OPEN_SCREEN` / `CONTAINER_CLICK` screens arrive in **Phase 12**.
-- **Block Geometry:** Non-cube blocks currently use tinted voxel cells; full JSON `models/block/*.json` non-cube meshes arrive in **Phase 13**.
+- **Block Geometry:** Non-cube blocks currently use tinted voxel cells; full JSON `models/block/*.json` non-cube meshes, texture atlas and smooth lighting arrive in **Phase 14**.
 - **Mining & Durability:** Left-click currently dispatches immediate break packets; block-hardness hold timers, `0..9` crack stages, durability bars, and `Shift` sneak ledge-guard arrive in **Phase 11**.
 
 ---
 
-## 3. Planned Features (`Phases 11–30`)
+## 3. Planned Features (`Phases 11–45`)
 
-See [PHASES.md](./PHASES.md) and [ROADMAP.md](./ROADMAP.md) for the complete `20`-phase plan to reach **100% Vanilla `26.3` client parity** and extreme Rust/GPU optimization.
+See [PHASES.md](./PHASES.md) and [ROADMAP.md](./ROADMAP.md) for the complete `35`-phase, 6-stage plan to reach **100% Vanilla `26.3` client parity** and extreme Rust/GPU optimization. **Stage 1 (`Phases 11–18`)** makes the client fully playable first: mining & durability, mouse container screens, recipe book, real block models + smooth lighting, fluids, `.ogg` audio & skins, title screen with Singleplayer/Multiplayer, options menu, and enchanting/farming visuals.
 
 ---
 

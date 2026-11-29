@@ -4,6 +4,14 @@ All notable milestones, architectural additions, and verified changes in `Solara
 
 ---
 
+## [Unreleased — 45-Phase Playable-First Master Plan] — 2026-11-29
+### Changed
+- Re-planned the roadmap from `Phase 0–30` to `Phase 0–45`, grouped into `7` stages (`Stage 0`–`Stage 6`). Stage 1 (`Phases 11–18`) now targets a fully playable client first.
+- Rewrote `PHASES.md` and `ROADMAP.md`; updated `README.md`, `FEATURES.md`, `TESTING.md`; added ADR-006 to ADR-008 in `DECISIONS.md`.
+- Documentation only — no source code changes.
+
+---
+
 ## [Unreleased — Phase 10 Baseline + Full Documentation Suite] — 2026-11-28
 ### Added
 - Added complete public documentation suite (`ARCHITECTURE.md`, `DECISIONS.md`, `FEATURES.md`, `PHASES.md`, `ROADMAP.md`, `SECURITY.md`, `BRANDING.md`, `CHANGELOG.md`, `TESTING.md`) and updated `README.md` doc links.
