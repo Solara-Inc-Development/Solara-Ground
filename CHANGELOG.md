@@ -4,7 +4,16 @@ All notable milestones, architectural additions, and verified changes in `Solara
 
 ---
 
-## [Phase 12 — Interactive Mouse Container GUIs (`OPEN_SCREEN` / `CONTAINER_CLICK`)] — 2026-12-02
+## [Phase 13 — Interactive Recipe Book Sidebar & `PLACE_RECIPE` Auto-Fill] — 2026-12-02
+### Added
+- Added MC `26.3` (`777`) Recipe Book protocol codecs in `ground-protocol/src/config_play.rs`: `encode_place_recipe`, `encode_recipe_book_change_settings`, `encode_recipe_book_seen_recipe`, `read_slot_display`, `read_recipe_display`, and `PlayServerEvent::{RecipeBookSettings, RecipeBookAdd, RecipeBookRemove, PlaceGhostRecipe}` plus round-trip unit tests.
+- Added `RecipeBookModel`, `RecipeBookEntryUi`, `RecipeBookHitAction`, `[RB]` toggle button, sidebar layout (search box, craftable toggle, 5 category tabs, `4x5` paginated recipe grid, ghost slot overlays) and hit-testing in `ground-ui/src/hud_layout.rs`.
+- Wired Recipe Book events, mouse/keyboard search & click-to-fill actions in `ground-render/src/lib.rs` and `ground-client/src/main.rs`.
+- Expanded `--multiplayer-smoke` with live `c2s::PLACE_RECIPE` auto-fill verification and confirmed **`28/28`** tests + `--ping`, `--headless-smoke`, `--gameplay-smoke`, and `--multiplayer-smoke` passing (`0` clippy warnings across default & `--all-features`).
+
+---
+
+## [Phase 12 — Interactive Mouse Container GUIs (`OPEN_SCREEN` / `CONTAINER_CLICK`)] — 2026-12-02 (`44c4738`)
 ### Added
 - Added MC `26.3` (`777`) container protocol codecs in `ground-protocol/src/config_play.rs`: `encode_container_close`, `encode_container_click` (`PICKUP`, `QUICK_MOVE`, `SWAP`, `CLONE`, `THROW`, `QUICK_CRAFT`, `PICKUP_ALL`), `read_optional_item_stack`, and `PlayServerEvent::{OpenScreen, ContainerSetContent, ContainerSetSlot, ContainerSetData, ContainerClose}` plus round-trip unit tests.
 - Added `ContainerMenuKind`, `ContainerWindowModel`, `container_slot_rects`, `hit_test_container_slot`, `is_inside_container_panel`, and section `6b` rendering (Furnace/Smoker/Blast Furnace flame & cook bars, slot hover highlight, tooltips, and floating cursor item) in `ground-ui/src/hud_layout.rs`.

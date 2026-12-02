@@ -1,11 +1,11 @@
 # FEATURES.md — Solara-Ground Feature Matrix
 
 > **Target Minecraft Version:** Java Edition **`26.3`** (*Wilderness Bound*, Protocol **`777`**)  
-> **Current Baseline:** `Phase 12 Complete`
+> **Current Baseline:** `Phase 13 Complete`
 
 ---
 
-## 1. Implemented & Verified Features (`Phases 0–12`)
+## 1. Implemented & Verified Features (`Phases 0–13`)
 
 ### Protocol, Authentication & Asset Safety
 - [x] Connects to standard MC `26.3` (`777`) servers (Vanilla, Paper, Purpur, Velocity/BungeeCord, `Solara-Sky`)
@@ -34,6 +34,7 @@
 - [x] Top-right Status Potion Effect badges with countdown timers, `Speed` (`1.20x`) movement boost & `Night Vision` bright night shader
 - [x] Interactive `E` `36`-slot Inventory + `[X]` hotbar equip + `[1..9]` one-press Survival Quick-Crafting
 - [x] **Phase 12 Interactive Mouse Container GUIs:** Decodes `s2c::OPEN_SCREEN` (`0x3C`), `CONTAINER_SET_CONTENT` (`0x12`), `CONTAINER_SET_SLOT` (`0x14`), `CONTAINER_SET_DATA` (`0x13`), and `CONTAINER_CLOSE` (`0x11`); renders interactive pixel-art slots, tooltips, Furnace flame/cook progress bars, and floating cursor stacks for `3x3` Crafting Table, `27`/`54`-slot Chest/Double Chest, Furnace, Smoker, and Blast Furnace, sending `c2s::CONTAINER_CLICK` (`0x12`) (`PICKUP`, `QUICK_MOVE`, `PICKUP_ALL` double-click, `QUICK_CRAFT` drag-split, `THROW`, `SWAP`) and `c2s::CONTAINER_CLOSE` (`0x13`)
+- [x] **Phase 13 Interactive Recipe Book Sidebar:** Decodes `s2c::RECIPE_BOOK_SETTINGS` (`0x4D`), `RECIPE_BOOK_ADD` (`0x4B`), `RECIPE_BOOK_REMOVE` (`0x4C`), and `PLACE_GHOST_RECIPE` (`0x40`); renders `[RB]` toggle button + sidebar with search input, craftable-only toggle, 5 category tabs (`ALL`, `EQP`, `BLD`, `RED`, `MSC`), `4x5` paginated recipe grid with craftability borders, ghost slot overlays, and click-to-fill via `c2s::PLACE_RECIPE` (`0x27`) & `c2s::RECIPE_BOOK_CHANGE_SETTINGS` (`0x2F`)
 - [x] Live `T`/`/` Chat & Command typing bar with `Tab` server auto-completion, Death/Respawn overlay (`R`), `Esc` Pause menu & `16`-bit RIFF/WAVE spatial audio (`ground-audio`)
 
 ---

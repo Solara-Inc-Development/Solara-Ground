@@ -10,8 +10,9 @@ use ground_effects::ClientEffects;
 use ground_particles::{Particle, ParticleWorld};
 use ground_progression::ProgressionState;
 use ground_ui::{
-    ContainerMenuKind, HudModel, QUICK_CRAFT_RECIPES, UiSlotDisplay, UiVertex,
-    build_full_ui_vertices, hit_test_container_slot, is_inside_container_panel,
+    ContainerMenuKind, HudModel, QUICK_CRAFT_RECIPES, RecipeBookEntryUi, RecipeBookHitAction,
+    UiSlotDisplay, UiVertex, build_full_ui_vertices, hit_test_container_slot, hit_test_recipe_book,
+    is_inside_container_panel, is_inside_recipe_book_panel,
 };
 use ground_world::assets::{
     ATLAS_LAYER_COUNT, BlockTextureAtlas, TILE_SIZE, procedural_block_color,
@@ -92,6 +93,21 @@ pub enum RenderSceneUpdate {
         value: i16,
     },
     ContainerClosed(i32),
+    RecipeBookSettings {
+        crafting_open: bool,
+        crafting_filtering: bool,
+        furnace_open: bool,
+        furnace_filtering: bool,
+    },
+    RecipeBookAdd {
+        entries: Vec<SceneRecipeBookEntry>,
+        replace: bool,
+    },
+    RecipeBookRemove(Vec<u32>),
+    PlaceGhostRecipe {
+        container_id: i32,
+        ghost_slots: Vec<(usize, u32)>,
+    },
     ChatLine(String),
     TabHint(String),
     TargetBlock(Option<[i32; 3]>),
@@ -117,6 +133,17 @@ pub enum RenderSceneUpdate {
         duration_ticks: i32,
     },
     MobEffectRemove(u32),
+}
+
+#[derive(Debug, Clone)]
+pub struct SceneRecipeBookEntry {
+    pub id: u32,
+    pub category_id: u32,
+    pub result_item_id: u32,
+    pub ingredients: Vec<Vec<u32>>,
+    pub is_furnace: bool,
+    pub width: u8,
+    pub height: u8,
 }
 
 /// Non-blocking gameplay actions pushed from the `winit` window thread to the network worker.
@@ -158,6 +185,16 @@ pub enum ClientWindowAction {
         carried: (u32, u8),
     },
     ContainerClose(i32),
+    PlaceRecipe {
+        container_id: i32,
+        recipe_id: u32,
+        use_max: bool,
+    },
+    RecipeBookChangeSettings {
+        book_type: u8,
+        is_open: bool,
+        is_filtering: bool,
+    },
     Respawn,
 }
 
@@ -2148,6 +2185,7 @@ struct VoxelApp {
     pressed_keys: HashSet<KeyCode>,
     lmb_held: bool,
     drag_button: Option<u8>,
+    recipe_book_search_focused: bool,
     last_slot_click: Option<(Instant, usize)>,
     paused: bool,
     inventory_open: bool,
@@ -2347,6 +2385,85 @@ impl ApplicationHandler for VoxelApp {
                     let sh = r.config.height.max(1) as f32;
                     let cursor = r.hud_model.container.cursor_px;
                     let menu = r.hud_model.container.menu;
+                    let rb_hit = if state == ElementState::Pressed {
+                        hit_test_recipe_book(sw, sh, &r.hud_model.container, cursor)
+                    } else {
+                        None
+                    };
+                    if let Some(action) = rb_hit {
+                        let shift_held = self.pressed_keys.contains(&KeyCode::ShiftLeft)
+                            || self.pressed_keys.contains(&KeyCode::ShiftRight);
+                        let book_type = match menu {
+                            ContainerMenuKind::Furnace => 1,
+                            ContainerMenuKind::BlastFurnace => 2,
+                            ContainerMenuKind::Smoker => 3,
+                            _ => 0,
+                        };
+                        self.recipe_book_search_focused =
+                            matches!(action, RecipeBookHitAction::FocusSearch);
+                        match action {
+                            RecipeBookHitAction::ToggleOpen => {
+                                r.hud_mut().container.recipe_book.open =
+                                    !r.hud_model.container.recipe_book.open;
+                                let is_open = r.hud_model.container.recipe_book.open;
+                                let is_filt = r.hud_model.container.recipe_book.craftable_only;
+                                if let Some(b) = &self.bridge {
+                                    let _ = b.action_tx.send(
+                                        ClientWindowAction::RecipeBookChangeSettings {
+                                            book_type,
+                                            is_open,
+                                            is_filtering: is_filt,
+                                        },
+                                    );
+                                }
+                            }
+                            RecipeBookHitAction::ToggleCraftable => {
+                                r.hud_mut().container.recipe_book.craftable_only =
+                                    !r.hud_model.container.recipe_book.craftable_only;
+                                r.hud_mut().container.recipe_book.page = 0;
+                                let is_open = r.hud_model.container.recipe_book.open;
+                                let is_filt = r.hud_model.container.recipe_book.craftable_only;
+                                if let Some(b) = &self.bridge {
+                                    let _ = b.action_tx.send(
+                                        ClientWindowAction::RecipeBookChangeSettings {
+                                            book_type,
+                                            is_open,
+                                            is_filtering: is_filt,
+                                        },
+                                    );
+                                }
+                            }
+                            RecipeBookHitAction::SelectTab(tab) => {
+                                r.hud_mut().container.recipe_book.active_tab = tab;
+                                r.hud_mut().container.recipe_book.page = 0;
+                            }
+                            RecipeBookHitAction::PrevPage => {
+                                let p = r.hud_model.container.recipe_book.page;
+                                r.hud_mut().container.recipe_book.page = p.saturating_sub(1);
+                            }
+                            RecipeBookHitAction::NextPage => {
+                                r.hud_mut().container.recipe_book.page += 1;
+                            }
+                            RecipeBookHitAction::FocusSearch => {}
+                            RecipeBookHitAction::ClickRecipe(recipe_id) => {
+                                r.hud_mut().container.recipe_book.ghost_slots.clear();
+                                if let Some(b) = &self.bridge {
+                                    let _ = b.action_tx.send(ClientWindowAction::PlaceRecipe {
+                                        container_id: cid,
+                                        recipe_id,
+                                        use_max: shift_held,
+                                    });
+                                }
+                            }
+                        }
+                        r.rebuild_hud();
+                        return;
+                    }
+                    if state == ElementState::Pressed {
+                        self.recipe_book_search_focused = false;
+                    }
+                    let inside_rb =
+                        is_inside_recipe_book_panel(sw, sh, &r.hud_model.container, cursor);
                     let hov = hit_test_container_slot(sw, sh, menu, cursor);
 
                     if state == ElementState::Released {
@@ -2422,7 +2539,9 @@ impl ApplicationHandler for VoxelApp {
                                         });
                                 }
                             }
-                        } else if !is_inside_container_panel(sw, sh, menu, cursor) && carried.0 > 0
+                        } else if !inside_rb
+                            && !is_inside_container_panel(sw, sh, menu, cursor)
+                            && carried.0 > 0
                         {
                             let _ = bridge.action_tx.send(ClientWindowAction::ContainerClick {
                                 container_id: cid,
@@ -2600,6 +2719,46 @@ impl ApplicationHandler for VoxelApp {
                 }
 
                 if state == ElementState::Pressed {
+                    if self.recipe_book_search_focused
+                        && self
+                            .renderer
+                            .as_ref()
+                            .is_some_and(|r| r.hud_model.container.open)
+                    {
+                        match code {
+                            KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter => {
+                                self.recipe_book_search_focused = false;
+                                return;
+                            }
+                            KeyCode::Backspace => {
+                                if let Some(r) = &mut self.renderer {
+                                    r.hud_mut().container.recipe_book.search_query.pop();
+                                    r.hud_mut().container.recipe_book.page = 0;
+                                    r.rebuild_hud();
+                                }
+                                return;
+                            }
+                            _ => {
+                                if let Some(txt) = text.as_deref() {
+                                    let chars: String = txt
+                                        .chars()
+                                        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+                                        .collect();
+                                    if !chars.is_empty()
+                                        && let Some(r) = &mut self.renderer
+                                    {
+                                        let q = &mut r.hud_mut().container.recipe_book.search_query;
+                                        if q.len() < 24 {
+                                            q.push_str(&chars);
+                                        }
+                                        r.hud_mut().container.recipe_book.page = 0;
+                                        r.rebuild_hud();
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     match code {
                         KeyCode::Escape => {
                             let open_cid = self.renderer.as_ref().and_then(|r| {
@@ -2970,7 +3129,69 @@ impl ApplicationHandler for VoxelApp {
                                 {
                                     r.hud_mut().container.open = false;
                                     r.hud_mut().container.carried = UiSlotDisplay::default();
+                                    r.hud_mut().container.recipe_book.ghost_slots.clear();
+                                    self.recipe_book_search_focused = false;
                                     lock_cursor = true;
+                                    hud_dirty = true;
+                                }
+                            }
+                            RenderSceneUpdate::RecipeBookSettings {
+                                crafting_open,
+                                crafting_filtering,
+                                ..
+                            } => {
+                                if let Some(r) = &mut self.renderer {
+                                    r.hud_mut().container.recipe_book.open = crafting_open;
+                                    r.hud_mut().container.recipe_book.craftable_only =
+                                        crafting_filtering;
+                                    hud_dirty = true;
+                                }
+                            }
+                            RenderSceneUpdate::RecipeBookAdd { entries, replace } => {
+                                if let Some(r) = &mut self.renderer {
+                                    let rb = &mut r.hud_mut().container.recipe_book;
+                                    if replace {
+                                        rb.entries.clear();
+                                    }
+                                    for e in entries {
+                                        let disp = ui_slot_for_item(e.result_item_id, 1);
+                                        rb.entries.push(RecipeBookEntryUi {
+                                            id: e.id,
+                                            category_id: e.category_id,
+                                            result_item_id: e.result_item_id,
+                                            result_label: disp.label,
+                                            top_color: disp.top_color,
+                                            side_color: disp.side_color,
+                                            ingredients: e.ingredients,
+                                            is_furnace: e.is_furnace,
+                                            width: e.width,
+                                            height: e.height,
+                                        });
+                                    }
+                                    hud_dirty = true;
+                                }
+                            }
+                            RenderSceneUpdate::RecipeBookRemove(ids) => {
+                                if let Some(r) = &mut self.renderer {
+                                    r.hud_mut()
+                                        .container
+                                        .recipe_book
+                                        .entries
+                                        .retain(|e| !ids.contains(&e.id));
+                                    hud_dirty = true;
+                                }
+                            }
+                            RenderSceneUpdate::PlaceGhostRecipe {
+                                container_id,
+                                ghost_slots,
+                            } => {
+                                if let Some(r) = &mut self.renderer
+                                    && r.hud_model.container.container_id == container_id
+                                {
+                                    r.hud_mut().container.recipe_book.ghost_slots = ghost_slots
+                                        .into_iter()
+                                        .map(|(slot, id)| (slot, ui_slot_for_item(id, 1)))
+                                        .collect();
                                     hud_dirty = true;
                                 }
                             }
@@ -3283,6 +3504,7 @@ pub fn run_voxel_window(launch: WindowLaunchConfig) -> Result<()> {
         pressed_keys: HashSet::new(),
         lmb_held: false,
         drag_button: None,
+        recipe_book_search_focused: false,
         last_slot_click: None,
         paused: false,
         inventory_open: false,

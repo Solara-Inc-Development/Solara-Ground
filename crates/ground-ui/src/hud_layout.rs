@@ -60,6 +60,122 @@ impl ContainerMenuKind {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct RecipeBookEntryUi {
+    pub id: u32,
+    pub category_id: u32,
+    pub result_item_id: u32,
+    pub result_label: &'static str,
+    pub top_color: [u8; 4],
+    pub side_color: [u8; 4],
+    pub ingredients: Vec<Vec<u32>>,
+    pub is_furnace: bool,
+    pub width: u8,
+    pub height: u8,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RecipeBookModel {
+    pub open: bool,
+    pub craftable_only: bool,
+    pub search_query: String,
+    pub active_tab: usize, // 0=All, 1=Equip, 2=Build, 3=Redstone, 4=Misc
+    pub page: usize,
+    pub entries: Vec<RecipeBookEntryUi>,
+    pub ghost_slots: Vec<(usize, UiSlotDisplay)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecipeBookHitAction {
+    ToggleOpen,
+    ToggleCraftable,
+    SelectTab(usize),
+    PrevPage,
+    NextPage,
+    ClickRecipe(u32),
+    FocusSearch,
+}
+
+impl RecipeBookModel {
+    pub fn supports_menu(menu: ContainerMenuKind) -> bool {
+        matches!(
+            menu,
+            ContainerMenuKind::Player
+                | ContainerMenuKind::Crafting
+                | ContainerMenuKind::Furnace
+                | ContainerMenuKind::Smoker
+                | ContainerMenuKind::BlastFurnace
+        )
+    }
+
+    pub fn filtered_entries(
+        &self,
+        menu: ContainerMenuKind,
+        slots: &[UiSlotDisplay],
+    ) -> Vec<(usize, bool)> {
+        let is_furnace_menu = matches!(
+            menu,
+            ContainerMenuKind::Furnace
+                | ContainerMenuKind::Smoker
+                | ContainerMenuKind::BlastFurnace
+        );
+        let q = self.search_query.trim().to_ascii_lowercase();
+        let mut out = Vec::new();
+        for (idx, e) in self.entries.iter().enumerate() {
+            if is_furnace_menu != e.is_furnace {
+                continue;
+            }
+            if !is_furnace_menu
+                && menu == ContainerMenuKind::Player
+                && (e.width > 2 || e.height > 2)
+            {
+                continue;
+            }
+            let tab_ok = match self.active_tab {
+                1 => e.category_id == 2, // equipment
+                2 => e.category_id == 0, // building
+                3 => e.category_id == 1, // redstone
+                4 => e.category_id >= 3, // misc
+                _ => true,
+            };
+            if !tab_ok {
+                continue;
+            }
+            if !q.is_empty() && !e.result_label.to_ascii_lowercase().contains(&q) {
+                continue;
+            }
+            let craftable = is_recipe_craftable(e, slots);
+            if self.craftable_only && !craftable {
+                continue;
+            }
+            out.push((idx, craftable));
+        }
+        out
+    }
+}
+
+fn is_recipe_craftable(entry: &RecipeBookEntryUi, slots: &[UiSlotDisplay]) -> bool {
+    let mut avail: Vec<(u32, u8)> = slots
+        .iter()
+        .filter(|s| s.count > 0 && s.item_id > 0)
+        .map(|s| (s.item_id, s.count))
+        .collect();
+    for req in &entry.ingredients {
+        if req.is_empty() {
+            continue;
+        }
+        if let Some((_, cnt)) = avail
+            .iter_mut()
+            .find(|(id, cnt)| *cnt > 0 && req.contains(id))
+        {
+            *cnt -= 1;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ContainerWindowModel {
     pub open: bool,
@@ -72,6 +188,7 @@ pub struct ContainerWindowModel {
     pub furnace_data: [i16; 4], // [burn_left, burn_max, cook_prog, cook_total]
     pub cursor_px: [f32; 2],
     pub hovered_slot: Option<usize>,
+    pub recipe_book: RecipeBookModel,
 }
 
 fn container_panel_bounds(sw: f32, sh: f32, menu: ContainerMenuKind) -> [f32; 4] {
@@ -255,6 +372,107 @@ pub fn is_inside_container_panel(
 ) -> bool {
     let [px, py, pw, ph] = container_panel_bounds(sw, sh, menu);
     cursor[0] >= px && cursor[0] <= px + pw && cursor[1] >= py && cursor[1] <= py + ph
+}
+
+pub fn recipe_book_toggle_rect(sw: f32, sh: f32, menu: ContainerMenuKind) -> [f32; 4] {
+    let [px, py, pw, _ph] = container_panel_bounds(sw, sh, menu);
+    [px + pw - 62.0, py + 8.0, 44.0, 22.0]
+}
+
+fn recipe_book_panel_bounds(sw: f32, sh: f32, menu: ContainerMenuKind) -> [f32; 4] {
+    let [px, py, _pw, ph] = container_panel_bounds(sw, sh, menu);
+    let rw = 216.0f32;
+    let rx = (px - rw - 8.0).max(8.0);
+    [rx, py, rw, ph]
+}
+
+fn point_in_rect(p: [f32; 2], r: [f32; 4]) -> bool {
+    p[0] >= r[0] && p[0] <= r[0] + r[2] && p[1] >= r[1] && p[1] <= r[1] + r[3]
+}
+
+pub fn hit_test_recipe_book(
+    sw: f32,
+    sh: f32,
+    container: &ContainerWindowModel,
+    cursor: [f32; 2],
+) -> Option<RecipeBookHitAction> {
+    if !RecipeBookModel::supports_menu(container.menu) {
+        return None;
+    }
+    if point_in_rect(cursor, recipe_book_toggle_rect(sw, sh, container.menu)) {
+        return Some(RecipeBookHitAction::ToggleOpen);
+    }
+    if !container.recipe_book.open {
+        return None;
+    }
+    let [rx, ry, rw, rh] = recipe_book_panel_bounds(sw, sh, container.menu);
+    if !point_in_rect(cursor, [rx, ry, rw, rh]) {
+        return None;
+    }
+    // Search box + Craftable toggle
+    if point_in_rect(cursor, [rx + 10.0, ry + 32.0, 140.0, 24.0]) {
+        return Some(RecipeBookHitAction::FocusSearch);
+    }
+    if point_in_rect(cursor, [rx + 156.0, ry + 32.0, 50.0, 24.0]) {
+        return Some(RecipeBookHitAction::ToggleCraftable);
+    }
+    // 5 Category tabs
+    for tab in 0..5usize {
+        let tx = rx + 10.0 + (tab as f32) * 39.5;
+        if point_in_rect(cursor, [tx, ry + 62.0, 36.0, 20.0]) {
+            return Some(RecipeBookHitAction::SelectTab(tab));
+        }
+    }
+    // Pagination footer
+    if point_in_rect(cursor, [rx + 12.0, ry + rh - 30.0, 62.0, 20.0]) {
+        return Some(RecipeBookHitAction::PrevPage);
+    }
+    if point_in_rect(cursor, [rx + rw - 74.0, ry + rh - 30.0, 62.0, 20.0]) {
+        return Some(RecipeBookHitAction::NextPage);
+    }
+    // 4x5 Recipe Grid
+    let filtered = container
+        .recipe_book
+        .filtered_entries(container.menu, &container.slots);
+    let per_page = 20usize;
+    let total_pages = filtered.len().max(1).div_ceil(per_page);
+    let page = container
+        .recipe_book
+        .page
+        .min(total_pages.saturating_sub(1));
+    let start = page * per_page;
+    let gx = rx + 16.0;
+    let gy = ry + 90.0;
+    for i in 0..per_page {
+        let Some(&(entry_idx, _craftable)) = filtered.get(start + i) else {
+            break;
+        };
+        let col = i % 4;
+        let row = i / 4;
+        let cell_r = [
+            gx + (col as f32) * 46.0,
+            gy + (row as f32) * 40.0,
+            38.0,
+            34.0,
+        ];
+        if point_in_rect(cursor, cell_r) {
+            return Some(RecipeBookHitAction::ClickRecipe(
+                container.recipe_book.entries[entry_idx].id,
+            ));
+        }
+    }
+    None
+}
+
+pub fn is_inside_recipe_book_panel(
+    sw: f32,
+    sh: f32,
+    container: &ContainerWindowModel,
+    cursor: [f32; 2],
+) -> bool {
+    container.recipe_book.open
+        && RecipeBookModel::supports_menu(container.menu)
+        && point_in_rect(cursor, recipe_book_panel_bounds(sw, sh, container.menu))
 }
 
 /// Computes Vanilla-style `(rgba, remaining_ratio)` for a damaged item's durability bar (`green -> yellow -> red`).
@@ -1139,6 +1357,239 @@ pub fn build_full_ui_vertices(m: &HudModel) -> Vec<UiVertex> {
                 s.label,
                 [245, 248, 255, 255],
             );
+        }
+
+        // Recipe Book Toggle Button + Sidebar (`Phase 13`)
+        if RecipeBookModel::supports_menu(m.container.menu) {
+            let rb_btn = recipe_book_toggle_rect(sw, sh, m.container.menu);
+            let btn_bg = if m.container.recipe_book.open {
+                [56, 132, 76, 245]
+            } else {
+                [66, 74, 96, 235]
+            };
+            push_rect_px(&mut out, sw, sh, rb_btn, btn_bg);
+            push_text_px(
+                &mut out,
+                (sw, sh),
+                (rb_btn[0] + 6.0, rb_btn[1] + 5.0),
+                1.35,
+                "[RB]",
+                [245, 250, 255, 255],
+            );
+
+            // Ghost recipe overlays inside crafting slots
+            let slot_rects = container_slot_rects(sw, sh, m.container.menu);
+            for &(gslot, gs) in &m.container.recipe_book.ghost_slots {
+                if let Some((_, rect)) = slot_rects.iter().find(|&&(idx, _)| idx == gslot) {
+                    push_rect_px(
+                        &mut out,
+                        sw,
+                        sh,
+                        [rect[0] + 4.0, rect[1] + 4.0, 28.0, 28.0],
+                        [gs.top_color[0], gs.top_color[1], gs.top_color[2], 115],
+                    );
+                }
+            }
+
+            if m.container.recipe_book.open {
+                let [rx, ry, rw, rh] = recipe_book_panel_bounds(sw, sh, m.container.menu);
+                push_rect_px(&mut out, sw, sh, [rx, ry, rw, rh], [22, 26, 36, 238]);
+                push_rect_px(
+                    &mut out,
+                    sw,
+                    sh,
+                    [rx + 3.0, ry + 3.0, rw - 6.0, 24.0],
+                    [38, 44, 60, 255],
+                );
+                push_text_px(
+                    &mut out,
+                    (sw, sh),
+                    (rx + 12.0, ry + 8.0),
+                    1.5,
+                    "RECIPE BOOK",
+                    [235, 242, 255, 255],
+                );
+
+                // Search input + Craftable filter toggle
+                push_rect_px(
+                    &mut out,
+                    sw,
+                    sh,
+                    [rx + 10.0, ry + 32.0, 140.0, 24.0],
+                    [12, 14, 20, 245],
+                );
+                let q_disp = if m.container.recipe_book.search_query.is_empty() {
+                    "SEARCH..."
+                } else {
+                    m.container.recipe_book.search_query.as_str()
+                };
+                push_text_px(
+                    &mut out,
+                    (sw, sh),
+                    (rx + 15.0, ry + 38.0),
+                    1.25,
+                    q_disp,
+                    if m.container.recipe_book.search_query.is_empty() {
+                        [140, 150, 175, 255]
+                    } else {
+                        [245, 250, 255, 255]
+                    },
+                );
+                let filt_col = if m.container.recipe_book.craftable_only {
+                    [58, 145, 76, 255]
+                } else {
+                    [82, 88, 108, 255]
+                };
+                push_rect_px(
+                    &mut out,
+                    sw,
+                    sh,
+                    [rx + 156.0, ry + 32.0, 50.0, 24.0],
+                    filt_col,
+                );
+                push_text_px(
+                    &mut out,
+                    (sw, sh),
+                    (rx + 162.0, ry + 38.0),
+                    1.2,
+                    if m.container.recipe_book.craftable_only {
+                        "CAN"
+                    } else {
+                        "ALL"
+                    },
+                    [245, 250, 255, 255],
+                );
+
+                // 5 Category Tabs
+                let tab_labels = ["ALL", "EQP", "BLD", "RED", "MSC"];
+                for (tab, lbl) in tab_labels.iter().enumerate() {
+                    let tx = rx + 10.0 + (tab as f32) * 39.5;
+                    let active = m.container.recipe_book.active_tab == tab;
+                    push_rect_px(
+                        &mut out,
+                        sw,
+                        sh,
+                        [tx, ry + 62.0, 36.0, 20.0],
+                        if active {
+                            [72, 114, 178, 255]
+                        } else {
+                            [42, 48, 66, 255]
+                        },
+                    );
+                    push_text_px(
+                        &mut out,
+                        (sw, sh),
+                        (tx + 5.0, ry + 67.0),
+                        1.15,
+                        lbl,
+                        [240, 246, 255, 255],
+                    );
+                }
+
+                // 4x5 Recipe Tiles
+                let filtered = m
+                    .container
+                    .recipe_book
+                    .filtered_entries(m.container.menu, &m.container.slots);
+                let per_page = 20usize;
+                let total_pages = filtered.len().max(1).div_ceil(per_page);
+                let page = m
+                    .container
+                    .recipe_book
+                    .page
+                    .min(total_pages.saturating_sub(1));
+                let start = page * per_page;
+                let gx = rx + 16.0;
+                let gy = ry + 90.0;
+                for i in 0..per_page {
+                    let Some(&(entry_idx, craftable)) = filtered.get(start + i) else {
+                        break;
+                    };
+                    let entry = &m.container.recipe_book.entries[entry_idx];
+                    let col = i % 4;
+                    let row = i / 4;
+                    let tx = gx + (col as f32) * 46.0;
+                    let ty = gy + (row as f32) * 40.0;
+                    let border = if craftable {
+                        [76, 178, 92, 245]
+                    } else {
+                        [138, 64, 68, 225]
+                    };
+                    push_rect_px(&mut out, sw, sh, [tx, ty, 38.0, 34.0], border);
+                    push_rect_px(
+                        &mut out,
+                        sw,
+                        sh,
+                        [tx + 2.0, ty + 2.0, 34.0, 30.0],
+                        [34, 38, 52, 255],
+                    );
+                    push_rect_px(
+                        &mut out,
+                        sw,
+                        sh,
+                        [tx + 6.0, ty + 5.0, 26.0, 8.0],
+                        [
+                            entry.top_color[0],
+                            entry.top_color[1],
+                            entry.top_color[2],
+                            255,
+                        ],
+                    );
+                    push_rect_px(
+                        &mut out,
+                        sw,
+                        sh,
+                        [tx + 6.0, ty + 13.0, 26.0, 16.0],
+                        [
+                            entry.side_color[0],
+                            entry.side_color[1],
+                            entry.side_color[2],
+                            255,
+                        ],
+                    );
+                }
+
+                // Footer pagination
+                push_rect_px(
+                    &mut out,
+                    sw,
+                    sh,
+                    [rx + 12.0, ry + rh - 30.0, 62.0, 20.0],
+                    [48, 54, 72, 255],
+                );
+                push_text_px(
+                    &mut out,
+                    (sw, sh),
+                    (rx + 22.0, ry + rh - 25.0),
+                    1.2,
+                    "< PREV",
+                    [240, 246, 255, 255],
+                );
+                let pg_txt = format!("{}/{}", page + 1, total_pages.max(1));
+                push_text_px(
+                    &mut out,
+                    (sw, sh),
+                    (rx + 90.0, ry + rh - 25.0),
+                    1.2,
+                    &pg_txt,
+                    [210, 220, 240, 255],
+                );
+                push_rect_px(
+                    &mut out,
+                    sw,
+                    sh,
+                    [rx + rw - 74.0, ry + rh - 30.0, 62.0, 20.0],
+                    [48, 54, 72, 255],
+                );
+                push_text_px(
+                    &mut out,
+                    (sw, sh),
+                    (rx + rw - 64.0, ry + rh - 25.0),
+                    1.2,
+                    "NEXT >",
+                    [240, 246, 255, 255],
+                );
+            }
         }
 
         // Floating cursor carried stack

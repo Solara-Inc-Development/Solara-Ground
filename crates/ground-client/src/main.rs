@@ -8,10 +8,11 @@ use ground_audio::{SfxEvent, SoundTriggerQueue};
 use ground_data::{ClientToolCategory, ClientToolTier, entity_hitbox, item_tool_spec};
 use ground_protocol::client::{ClientConnection, login_online, ping_server};
 use ground_protocol::config_play::{
-    PlayServerEvent, PlayerInputFlags, bootstrap_play_session, complete_configuration,
-    encode_abort_destroy_block, encode_attack_entity, encode_chat_command, encode_chat_message,
-    encode_container_click, encode_container_close, encode_move_player_pos_rot,
-    encode_perform_respawn, encode_player_input, encode_request_command_suggestions,
+    PlayServerEvent, PlayerInputFlags, WireRecipeDisplay, bootstrap_play_session,
+    complete_configuration, encode_abort_destroy_block, encode_attack_entity, encode_chat_command,
+    encode_chat_message, encode_container_click, encode_container_close,
+    encode_move_player_pos_rot, encode_perform_respawn, encode_place_recipe, encode_player_input,
+    encode_recipe_book_change_settings, encode_request_command_suggestions,
     encode_set_carried_item, encode_start_destroy_block, encode_stop_destroy_block,
     encode_swing_arm, encode_use_item_air, encode_use_item_on, read_next_play_event,
 };
@@ -470,6 +471,34 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                         &encode_container_close(cid),
                                     ).await;
                                 }
+                                Ok(ClientWindowAction::PlaceRecipe {
+                                    container_id,
+                                    recipe_id,
+                                    use_max,
+                                }) => {
+                                    let _ = conn
+                                        .send_packet(
+                                            c2s::PLACE_RECIPE,
+                                            &encode_place_recipe(container_id, recipe_id, use_max),
+                                        )
+                                        .await;
+                                }
+                                Ok(ClientWindowAction::RecipeBookChangeSettings {
+                                    book_type,
+                                    is_open,
+                                    is_filtering,
+                                }) => {
+                                    let _ = conn
+                                        .send_packet(
+                                            c2s::RECIPE_BOOK_CHANGE_SETTINGS,
+                                            &encode_recipe_book_change_settings(
+                                                book_type,
+                                                is_open,
+                                                is_filtering,
+                                            ),
+                                        )
+                                        .await;
+                                }
                                 Ok(ClientWindowAction::Respawn) => {
                                     let _ = conn.send_packet(c2s::CLIENT_COMMAND, &encode_perform_respawn()).await;
                                 }
@@ -631,6 +660,104 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                             }
                             PlayServerEvent::ContainerClose(cid) => {
                                 let _ = scene_tx.send(RenderSceneUpdate::ContainerClosed(cid));
+                            }
+                            PlayServerEvent::RecipeBookSettings(s) => {
+                                let _ = scene_tx.send(RenderSceneUpdate::RecipeBookSettings {
+                                    crafting_open: s.crafting_open,
+                                    crafting_filtering: s.crafting_filtering,
+                                    furnace_open: s.furnace_open,
+                                    furnace_filtering: s.furnace_filtering,
+                                });
+                            }
+                            PlayServerEvent::RecipeBookAdd { entries, replace } => {
+                                let mapped = entries
+                                    .into_iter()
+                                    .filter_map(|e| match e.display {
+                                        WireRecipeDisplay::CraftingShapeless {
+                                            ingredients,
+                                            result,
+                                        } => Some(ground_render::SceneRecipeBookEntry {
+                                            id: e.id,
+                                            category_id: e.category_id,
+                                            result_item_id: result.item_ids().first().copied().unwrap_or(0),
+                                            ingredients: ingredients.into_iter().map(|s| s.item_ids()).collect(),
+                                            is_furnace: false,
+                                            width: 2,
+                                            height: 2,
+                                        }),
+                                        WireRecipeDisplay::CraftingShaped {
+                                            width,
+                                            height,
+                                            ingredients,
+                                            result,
+                                        } => Some(ground_render::SceneRecipeBookEntry {
+                                            id: e.id,
+                                            category_id: e.category_id,
+                                            result_item_id: result.item_ids().first().copied().unwrap_or(0),
+                                            ingredients: ingredients.into_iter().map(|s| s.item_ids()).collect(),
+                                            is_furnace: false,
+                                            width,
+                                            height,
+                                        }),
+                                        WireRecipeDisplay::Furnace {
+                                            ingredient, result, ..
+                                        } => Some(ground_render::SceneRecipeBookEntry {
+                                            id: e.id,
+                                            category_id: e.category_id,
+                                            result_item_id: result.item_ids().first().copied().unwrap_or(0),
+                                            ingredients: vec![ingredient.item_ids()],
+                                            is_furnace: true,
+                                            width: 1,
+                                            height: 1,
+                                        }),
+                                        WireRecipeDisplay::Other => None,
+                                    })
+                                    .collect();
+                                let _ = scene_tx.send(RenderSceneUpdate::RecipeBookAdd {
+                                    entries: mapped,
+                                    replace,
+                                });
+                            }
+                            PlayServerEvent::RecipeBookRemove(ids) => {
+                                let _ = scene_tx.send(RenderSceneUpdate::RecipeBookRemove(ids));
+                            }
+                            PlayServerEvent::PlaceGhostRecipe {
+                                container_id,
+                                display,
+                            } => {
+                                let mut ghost_slots = Vec::new();
+                                match display {
+                                    WireRecipeDisplay::CraftingShapeless { ingredients, .. } => {
+                                        for (i, ing) in ingredients.into_iter().enumerate() {
+                                            if let Some(id) = ing.item_ids().first().copied() {
+                                                ghost_slots.push((i + 1, id));
+                                            }
+                                        }
+                                    }
+                                    WireRecipeDisplay::CraftingShaped {
+                                        width,
+                                        ingredients,
+                                        ..
+                                    } => {
+                                        for (i, ing) in ingredients.into_iter().enumerate() {
+                                            if let Some(id) = ing.item_ids().first().copied() {
+                                                let col = i % (width.max(1) as usize);
+                                                let row = i / (width.max(1) as usize);
+                                                ghost_slots.push((1 + row * 3 + col, id));
+                                            }
+                                        }
+                                    }
+                                    WireRecipeDisplay::Furnace { ingredient, .. } => {
+                                        if let Some(id) = ingredient.item_ids().first().copied() {
+                                            ghost_slots.push((0, id));
+                                        }
+                                    }
+                                    WireRecipeDisplay::Other => {}
+                                }
+                                let _ = scene_tx.send(RenderSceneUpdate::PlaceGhostRecipe {
+                                    container_id,
+                                    ghost_slots,
+                                });
                             }
                             PlayServerEvent::TakeItemEntity { .. } => {
                                 sfx.trigger_spatial(SfxEvent::ItemPickup, [0.0; 3], [0.0; 3]);
@@ -1453,6 +1580,29 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
     }
     if !saw_stick_output {
         bail!("expected 3x3 Crafting Table CONTAINER_CLICK to produce 4x stick in output slot 0");
+    }
+    // Phase 13: Exercise c2s::PLACE_RECIPE auto-fill on open Crafting Table!
+    conn_a
+        .send_packet(c2s::PLACE_RECIPE, &encode_place_recipe(cid, 2, false))
+        .await?;
+    let mut saw_place_recipe = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::ContainerSetContent {
+            container_id,
+            items,
+            ..
+        } = read_next_play_event(&mut conn_a).await?
+            && container_id == cid
+            && items.first().is_some_and(|&(iid, cnt, _)| {
+                iid == ground_data::generated_items::id::STICK && cnt == 4
+            })
+        {
+            saw_place_recipe = true;
+            break;
+        }
+    }
+    if !saw_place_recipe {
+        bail!("expected PLACE_RECIPE auto-fill to produce 4x stick in output slot 0");
     }
     conn_a
         .send_packet(c2s::CONTAINER_CLOSE, &encode_container_close(cid))

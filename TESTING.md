@@ -25,7 +25,7 @@ cargo build --release --bin solara-ground
 
 ---
 
-## 2. Current Automated Test Results (`Phase 12` Baseline)
+## 2. Current Automated Test Results (`Phase 13` Baseline)
 
 **Total Passing Tests:** **`28 / 28`** (`0` failures, `0` warnings on `rustc 1.100.0` across Linux `x86_64` and Windows `x86_64`)
 
@@ -35,9 +35,9 @@ cargo build --release --bin solara-ground
 | `ground-data` | `1` | Generated MC `26.3` (`777`) item, entity hitbox, sound, particle, mob effect & tool durability/tier specs |
 | `ground-effects` | `1` | Active potion effect tracking, `Speed` movement multiplier, `Night Vision` flag & timer formatting |
 | `ground-progression` | `1` | Equipped Leather/Iron/Diamond armor defense points & `SET_EXPERIENCE` level state |
-| `ground-protocol` | `4` | `VarInt`, network NBT, `AES-128-CFB8` stream cipher, `LoginFinished` `26.3`, `Play` survival/time/effect/experience/`PLAYER_INPUT`/`ABORT_DESTROY_BLOCK`/`minecraft:damage` & container `OPEN_SCREEN`/`CONTAINER_*` codecs |
+| `ground-protocol` | `4` | `VarInt`, network NBT, `AES-128-CFB8` stream cipher, `LoginFinished` `26.3`, `Play` survival/time/effect/experience/`PLAYER_INPUT`/`ABORT_DESTROY_BLOCK`/`minecraft:damage`, container `OPEN_SCREEN`/`CONTAINER_*`, and Recipe Book `RECIPE_BOOK_*`/`PLACE_RECIPE` codecs |
 | `ground-world` | `12` | `24`-section chunk decoder, `8`-byte 2D Greedy Mesher face culling, `LocalMojangAssets` fallback, AABB collision, `Shift` crouch ledge-guard, mining speed/crack tracker, water buoyancy, ladder climbing, open door pass-through & 3D DDA raycasting |
-| `ground-ui` | `1` | `5x7` ASCII pixel-font glyph rasterizer, Survival HUD, `E` Inventory/Quick-Craft layout, and interactive container window slots/hit-testing/Furnace bars |
+| `ground-ui` | `1` | `5x7` ASCII pixel-font glyph rasterizer, Survival HUD, `E` Inventory/Quick-Craft layout, interactive container window slots/hit-testing/Furnace bars, and Recipe Book sidebar |
 | `ground-audio` | `1` | `16`-bit PCM WAV synthesis & 3D distance sound attenuation |
 | `ground-particles` | `1` | Block-break particle bursts, combat hit sparks & rain streak simulation caps |
 | `ground-render` | `2` | Camera frustum plane extraction, GPU `Mega-Buffer` sub-allocator & 3D mob/arrow geometry |

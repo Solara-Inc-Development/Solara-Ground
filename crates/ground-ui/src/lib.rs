@@ -14,9 +14,10 @@ pub struct UiVertex {
 }
 
 pub use hud_layout::{
-    ContainerMenuKind, ContainerWindowModel, HudModel, QUICK_CRAFT_RECIPES, UiSlotDisplay,
-    build_full_ui_vertices, container_slot_rects, durability_bar_color_and_ratio,
-    hit_test_container_slot, is_inside_container_panel,
+    ContainerMenuKind, ContainerWindowModel, HudModel, QUICK_CRAFT_RECIPES, RecipeBookEntryUi,
+    RecipeBookHitAction, RecipeBookModel, UiSlotDisplay, build_full_ui_vertices,
+    container_slot_rects, durability_bar_color_and_ratio, hit_test_container_slot,
+    hit_test_recipe_book, is_inside_container_panel, is_inside_recipe_book_panel,
 };
 
 #[cfg(test)]
@@ -39,6 +40,27 @@ mod tests {
             chunk_count: 81,
             entity_count: 5,
             chat_lines: vec!["Welcome to Solara-Sky!".into()],
+            container: ContainerWindowModel {
+                open: true,
+                menu: ContainerMenuKind::Crafting,
+                recipe_book: RecipeBookModel {
+                    open: true,
+                    entries: vec![RecipeBookEntryUi {
+                        id: 1,
+                        category_id: 3,
+                        result_item_id: 1,
+                        result_label: "OAK PLANKS",
+                        top_color: [184, 148, 95, 255],
+                        side_color: [160, 125, 76, 255],
+                        ingredients: vec![vec![10]],
+                        is_furnace: false,
+                        width: 1,
+                        height: 1,
+                    }],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
             ..Default::default()
         };
         model.inventory_slots[0] = UiSlotDisplay {
@@ -84,6 +106,7 @@ mod tests {
             furnace_data: [100, 600, 30, 60],
             cursor_px: [r0[0] + 4.0, r0[1] + 4.0],
             hovered_slot: Some(0),
+            ..Default::default()
         };
         let cverts = build_full_ui_vertices(&model);
         assert!(cverts.len() > 2400);

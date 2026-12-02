@@ -503,6 +503,226 @@ pub fn encode_container_click(
     w.into_inner()
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RecipeBookSettings {
+    pub crafting_open: bool,
+    pub crafting_filtering: bool,
+    pub furnace_open: bool,
+    pub furnace_filtering: bool,
+    pub blast_furnace_open: bool,
+    pub blast_furnace_filtering: bool,
+    pub smoker_open: bool,
+    pub smoker_filtering: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WireSlotDisplay {
+    Empty,
+    AnyFuel,
+    Item(u32),
+    ItemStack(u32, u8),
+    Tag(String),
+    Composite(Vec<WireSlotDisplay>),
+}
+
+impl WireSlotDisplay {
+    /// Extracts representative item IDs for UI display and crafting-ingredient matching.
+    pub fn item_ids(&self) -> Vec<u32> {
+        match self {
+            WireSlotDisplay::Empty | WireSlotDisplay::AnyFuel | WireSlotDisplay::Tag(_) => {
+                Vec::new()
+            }
+            WireSlotDisplay::Item(id) | WireSlotDisplay::ItemStack(id, _) => vec![*id],
+            WireSlotDisplay::Composite(list) => list.iter().flat_map(|s| s.item_ids()).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum WireRecipeDisplay {
+    CraftingShapeless {
+        ingredients: Vec<WireSlotDisplay>,
+        result: WireSlotDisplay,
+    },
+    CraftingShaped {
+        width: u8,
+        height: u8,
+        ingredients: Vec<WireSlotDisplay>,
+        result: WireSlotDisplay,
+    },
+    Furnace {
+        ingredient: WireSlotDisplay,
+        result: WireSlotDisplay,
+        duration: i32,
+        experience: f32,
+    },
+    Other,
+}
+
+#[derive(Debug, Clone)]
+pub struct WireRecipeBookEntry {
+    pub id: u32,
+    pub display: WireRecipeDisplay,
+    pub group: Option<u32>,
+    pub category_id: u32,
+    pub flags: u8,
+}
+
+/// Encodes `ServerboundPlaceRecipePacket` (`c2s::PLACE_RECIPE = 0x27`).
+pub fn encode_place_recipe(container_id: i32, recipe_id: u32, use_max_items: bool) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(12);
+    w.write_varint(container_id);
+    w.write_varint(recipe_id as i32);
+    w.write_bool(use_max_items);
+    w.into_inner()
+}
+
+/// Encodes `ServerboundRecipeBookChangeSettingsPacket` (`c2s::RECIPE_BOOK_CHANGE_SETTINGS = 0x2F`).
+pub fn encode_recipe_book_change_settings(
+    book_type: u8,
+    is_open: bool,
+    is_filtering: bool,
+) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(6);
+    w.write_varint(book_type as i32);
+    w.write_bool(is_open);
+    w.write_bool(is_filtering);
+    w.into_inner()
+}
+
+/// Encodes `ServerboundRecipeBookSeenRecipePacket` (`c2s::RECIPE_BOOK_SEEN_RECIPE = 0x30`).
+pub fn encode_recipe_book_seen_recipe(recipe_id: u32) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(6);
+    w.write_varint(recipe_id as i32);
+    w.into_inner()
+}
+
+fn read_slot_display(r: &mut PacketReader<'_>) -> ProtocolResult<WireSlotDisplay> {
+    let kind = r.read_varint()?;
+    match kind {
+        0 => Ok(WireSlotDisplay::Empty),
+        1 => Ok(WireSlotDisplay::AnyFuel),
+        2 => {
+            let _ = read_slot_display(r)?;
+            Ok(WireSlotDisplay::Empty)
+        }
+        3 => {
+            let src = read_slot_display(r)?;
+            let _comp = r.read_varint()?;
+            Ok(src)
+        }
+        4 => Ok(WireSlotDisplay::Item(r.read_varint()?.max(0) as u32)),
+        5 => {
+            let (id, cnt, _dmg) = read_optional_item_stack(r)?;
+            Ok(WireSlotDisplay::ItemStack(id, cnt))
+        }
+        6 => Ok(WireSlotDisplay::Tag(r.read_string(256)?)),
+        7 => {
+            let _ = read_slot_display(r)?;
+            let _ = read_slot_display(r)?;
+            Ok(WireSlotDisplay::Empty)
+        }
+        8 => {
+            let _ = read_slot_display(r)?;
+            let _ = read_slot_display(r)?;
+            let _ = read_slot_display(r)?;
+            Ok(WireSlotDisplay::Empty)
+        }
+        9 => {
+            let input = read_slot_display(r)?;
+            let _rem = read_slot_display(r)?;
+            Ok(input)
+        }
+        10 => {
+            let len = r.read_varint()?.clamp(0, 256) as usize;
+            let mut items = Vec::with_capacity(len);
+            for _ in 0..len {
+                items.push(read_slot_display(r)?);
+            }
+            Ok(WireSlotDisplay::Composite(items))
+        }
+        _ => Ok(WireSlotDisplay::Empty),
+    }
+}
+
+fn read_recipe_display(r: &mut PacketReader<'_>) -> ProtocolResult<WireRecipeDisplay> {
+    let kind = r.read_varint()?;
+    match kind {
+        0 => {
+            let len = r.read_varint()?.clamp(0, 64) as usize;
+            let mut ingredients = Vec::with_capacity(len);
+            for _ in 0..len {
+                ingredients.push(read_slot_display(r)?);
+            }
+            let result = read_slot_display(r)?;
+            let _station = read_slot_display(r)?;
+            Ok(WireRecipeDisplay::CraftingShapeless {
+                ingredients,
+                result,
+            })
+        }
+        1 => {
+            let width = r.read_varint()?.clamp(0, 3) as u8;
+            let height = r.read_varint()?.clamp(0, 3) as u8;
+            let len = r.read_varint()?.clamp(0, 16) as usize;
+            let mut ingredients = Vec::with_capacity(len);
+            for _ in 0..len {
+                ingredients.push(read_slot_display(r)?);
+            }
+            let result = read_slot_display(r)?;
+            let _station = read_slot_display(r)?;
+            Ok(WireRecipeDisplay::CraftingShaped {
+                width,
+                height,
+                ingredients,
+                result,
+            })
+        }
+        2 => {
+            let ingredient = read_slot_display(r)?;
+            let _fuel = read_slot_display(r)?;
+            let result = read_slot_display(r)?;
+            let _station = read_slot_display(r)?;
+            let duration = r.read_varint()?;
+            let experience = r.read_f32()?;
+            Ok(WireRecipeDisplay::Furnace {
+                ingredient,
+                result,
+                duration,
+                experience,
+            })
+        }
+        3 => {
+            let _ing = read_slot_display(r)?;
+            let _res = read_slot_display(r)?;
+            let _station = read_slot_display(r)?;
+            Ok(WireRecipeDisplay::Other)
+        }
+        4 => {
+            let _t = read_slot_display(r)?;
+            let _b = read_slot_display(r)?;
+            let _a = read_slot_display(r)?;
+            let _res = read_slot_display(r)?;
+            let _st = read_slot_display(r)?;
+            Ok(WireRecipeDisplay::Other)
+        }
+        _ => Ok(WireRecipeDisplay::Other),
+    }
+}
+
+fn skip_holder_set(r: &mut PacketReader<'_>) -> ProtocolResult<()> {
+    let raw = r.read_varint()?;
+    if raw == 0 {
+        let _tag = r.read_string(256)?;
+    } else if raw > 1 {
+        let count = (raw - 1) as usize;
+        for _ in 0..count {
+            let _id = r.read_varint()?;
+        }
+    }
+    Ok(())
+}
+
 /// Encodes `ServerboundPlayerInputPacket` (`c2s::PLAYER_INPUT = 0x2B`, single `u8` bitfield).
 pub fn encode_player_input(flags: PlayerInputFlags) -> Vec<u8> {
     vec![flags.raw]
@@ -703,6 +923,16 @@ pub enum PlayServerEvent {
         value: i16,
     },
     ContainerClose(i32),
+    RecipeBookSettings(RecipeBookSettings),
+    RecipeBookAdd {
+        entries: Vec<WireRecipeBookEntry>,
+        replace: bool,
+    },
+    RecipeBookRemove(Vec<u32>),
+    PlaceGhostRecipe {
+        container_id: i32,
+        display: WireRecipeDisplay,
+    },
     BlockDestruction {
         breaker_id: i32,
         pos: (i32, i32, i32),
@@ -950,6 +1180,70 @@ pub async fn read_next_play_event(conn: &mut ClientConnection) -> ProtocolResult
             s2c::CONTAINER_CLOSE => {
                 let mut r = PacketReader::new(&payload);
                 return Ok(PlayServerEvent::ContainerClose(r.read_varint()?));
+            }
+            s2c::RECIPE_BOOK_SETTINGS => {
+                let mut r = PacketReader::new(&payload);
+                return Ok(PlayServerEvent::RecipeBookSettings(RecipeBookSettings {
+                    crafting_open: r.read_bool()?,
+                    crafting_filtering: r.read_bool()?,
+                    furnace_open: r.read_bool()?,
+                    furnace_filtering: r.read_bool()?,
+                    blast_furnace_open: r.read_bool()?,
+                    blast_furnace_filtering: r.read_bool()?,
+                    smoker_open: r.read_bool()?,
+                    smoker_filtering: r.read_bool()?,
+                }));
+            }
+            s2c::RECIPE_BOOK_ADD => {
+                let mut r = PacketReader::new(&payload);
+                let count = r.read_varint()?.clamp(0, 16_384) as usize;
+                let mut entries = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let id = r.read_varint()?.max(0) as u32;
+                    let display = read_recipe_display(&mut r)?;
+                    let has_group = r.read_bool()?;
+                    let group = if has_group {
+                        Some(r.read_varint()?.max(0) as u32)
+                    } else {
+                        None
+                    };
+                    let category_id = r.read_varint()?.max(0) as u32;
+                    let has_req = r.read_bool()?;
+                    if has_req {
+                        let req_len = r.read_varint()?.clamp(0, 32) as usize;
+                        for _ in 0..req_len {
+                            skip_holder_set(&mut r)?;
+                        }
+                    }
+                    let flags = r.read_u8()?;
+                    entries.push(WireRecipeBookEntry {
+                        id,
+                        display,
+                        group,
+                        category_id,
+                        flags,
+                    });
+                }
+                let replace = r.read_bool()?;
+                return Ok(PlayServerEvent::RecipeBookAdd { entries, replace });
+            }
+            s2c::RECIPE_BOOK_REMOVE => {
+                let mut r = PacketReader::new(&payload);
+                let count = r.read_varint()?.clamp(0, 16_384) as usize;
+                let mut ids = Vec::with_capacity(count);
+                for _ in 0..count {
+                    ids.push(r.read_varint()?.max(0) as u32);
+                }
+                return Ok(PlayServerEvent::RecipeBookRemove(ids));
+            }
+            s2c::PLACE_GHOST_RECIPE => {
+                let mut r = PacketReader::new(&payload);
+                let container_id = r.read_varint()?;
+                let display = read_recipe_display(&mut r)?;
+                return Ok(PlayServerEvent::PlaceGhostRecipe {
+                    container_id,
+                    display,
+                });
             }
             s2c::BLOCK_DESTRUCTION => {
                 let mut r = PacketReader::new(&payload);
@@ -1325,5 +1619,17 @@ mod tests {
         assert!(ckr.read_bool().unwrap());
         assert_eq!(ckr.read_varint().unwrap(), 105);
         assert_eq!(ckr.read_varint().unwrap(), 4);
+
+        let pr = encode_place_recipe(3, 42, true);
+        let mut prr = PacketReader::new(&pr);
+        assert_eq!(prr.read_varint().unwrap(), 3);
+        assert_eq!(prr.read_varint().unwrap(), 42);
+        assert!(prr.read_bool().unwrap());
+
+        let rbs = encode_recipe_book_change_settings(0, true, true);
+        let mut rbsr = PacketReader::new(&rbs);
+        assert_eq!(rbsr.read_varint().unwrap(), 0);
+        assert!(rbsr.read_bool().unwrap());
+        assert!(rbsr.read_bool().unwrap());
     }
 }
