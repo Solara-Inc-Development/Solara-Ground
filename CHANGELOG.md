@@ -4,6 +4,16 @@ All notable milestones, architectural additions, and verified changes in `Solara
 
 ---
 
+## [Phase 11 — Mining Progress, `0..=9` Crack Overlay, Durability Bars & `Shift` Ledge-Guard] — 2026-12-02
+### Added
+- Added `crates/ground-world/src/mining.rs` (`ClientMiningTracker`, block hardness, tool tier/speed multipliers, water/air penalties, and `0..=9` crack-stage calculation) wired into `ground-client` to emit `START_DESTROY_BLOCK` / `ABORT_DESTROY_BLOCK` / `STOP_DESTROY_BLOCK` while LMB is held (Creative remains instant).
+- Added 3D progressive `0..=9` block crack overlay rendering in `ground-render` (`push_block_crack_overlay`) for both local mining and remote `s2c::BLOCK_DESTRUCTION` (`0x05`) events.
+- Added `item_max_durability` & `item_tool_spec` in `ground-data`, `minecraft:damage` (`id = 3`) component decoding in `ground-protocol`, and `green -> yellow -> red` durability bars in `ground-ui` (`durability_bar_color_and_ratio`) across hotbar and `E` inventory slots.
+- Added `ShiftLeft` Survival sneaking in `ground-world/src/physics.rs` (`1.5 m` crouch hitbox with ceiling check, smooth `1.62 -> 1.27 m` eye height, `0.30x` speed, `on_ground` ledge-guard) plus `c2s::PLAYER_INPUT` (`0x2B`) and `s2c::SET_ENTITY_DATA` (`0x65`) crouch pose rendering.
+- Expanded test suite to **`28/28`** passing tests (`0` warnings across default online-only and `--all-features` clippy).
+
+---
+
 ## [Unreleased — 45-Phase Playable-First Master Plan] — 2026-11-29
 ### Changed
 - Re-planned the roadmap from `Phase 0–30` to `Phase 0–45`, grouped into `7` stages (`Stage 0`–`Stage 6`). Stage 1 (`Phases 11–18`) now targets a fully playable client first.

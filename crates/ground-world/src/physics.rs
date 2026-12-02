@@ -5,6 +5,10 @@ use std::collections::HashMap;
 
 pub const PLAYER_HALF_WIDTH: f64 = 0.3;
 pub const PLAYER_HEIGHT: f64 = 1.8;
+pub const PLAYER_CROUCH_HEIGHT: f64 = 1.5;
+pub const PLAYER_EYE_STAND: f64 = 1.62;
+pub const PLAYER_EYE_CROUCH: f64 = 1.27;
+pub const SNEAK_SPEED_MULT: f64 = 0.30;
 pub const GRAVITY_MPS2: f64 = -32.0;
 pub const JUMP_VELOCITY_MPS: f64 = 8.4;
 pub const TERMINAL_VELOCITY_MPS: f64 = -78.4;
@@ -127,13 +131,13 @@ struct Aabb {
 }
 
 impl Aabb {
-    fn from_feet(pos: [f64; 3]) -> Self {
+    fn from_feet_height(pos: [f64; 3], height: f64) -> Self {
         Self {
             min_x: pos[0] - PLAYER_HALF_WIDTH,
             min_y: pos[1],
             min_z: pos[2] - PLAYER_HALF_WIDTH,
             max_x: pos[0] + PLAYER_HALF_WIDTH,
-            max_y: pos[1] + PLAYER_HEIGHT,
+            max_y: pos[1] + height,
             max_z: pos[2] + PLAYER_HALF_WIDTH,
         }
     }
@@ -202,7 +206,7 @@ impl Aabb {
     }
 }
 
-/// Kinematic & collision state for the local player (`0.6 x 1.8 x 0.6` hitbox).
+/// Kinematic & collision state for the local player (`0.6 x 1.8` standing / `0.6 x 1.5` crouch hitbox).
 #[derive(Debug, Clone, Copy)]
 pub struct PlayerBody {
     pub feet_pos: [f64; 3],
@@ -210,6 +214,8 @@ pub struct PlayerBody {
     pub on_ground: bool,
     pub in_water: bool,
     pub on_ladder: bool,
+    pub sneaking: bool,
+    pub eye_height: f64,
 }
 
 impl PlayerBody {
@@ -220,38 +226,89 @@ impl PlayerBody {
             on_ground: false,
             in_water: false,
             on_ladder: false,
+            sneaking: false,
+            eye_height: PLAYER_EYE_STAND,
         }
     }
 
     pub fn eye_pos(&self) -> [f64; 3] {
-        [self.feet_pos[0], self.feet_pos[1] + 1.62, self.feet_pos[2]]
+        [
+            self.feet_pos[0],
+            self.feet_pos[1] + self.eye_height,
+            self.feet_pos[2],
+        ]
     }
 
     /// Advances gravity/buoyancy/ladder-climb, jump/swimming, and axis-by-axis (`Y`, `X`, `Z`) voxel AABB collision.
     pub fn step(&mut self, world: &ClientWorldMap, wish_vel_xz: [f64; 2], jump: bool, dt: f64) {
-        let cur_box = Aabb::from_feet(self.feet_pos);
+        self.step_with_sneak(world, wish_vel_xz, jump, false, dt);
+    }
+
+    /// Advances physics including `ShiftLeft` Survival sneaking:
+    /// - `1.5 m` crouch hitbox (remains crouched if ceiling blocks standing `1.8 m`)
+    /// - smooth `1.62 -> 1.27 m` eye height transition
+    /// - `0.30x` horizontal speed multiplier
+    /// - Vanilla `on_ground` ledge-guard preventing walking off block edges while sneaking
+    pub fn step_with_sneak(
+        &mut self,
+        world: &ClientWorldMap,
+        wish_vel_xz: [f64; 2],
+        jump: bool,
+        want_sneak: bool,
+        dt: f64,
+    ) {
+        let can_stand =
+            !Aabb::from_feet_height(self.feet_pos, PLAYER_HEIGHT).intersects_solid(world);
+        self.sneaking = want_sneak || (self.sneaking && !can_stand);
+        let active_height = if self.sneaking {
+            PLAYER_CROUCH_HEIGHT
+        } else {
+            PLAYER_HEIGHT
+        };
+        let target_eye = if self.sneaking {
+            PLAYER_EYE_CROUCH
+        } else {
+            PLAYER_EYE_STAND
+        };
+        let blend = (dt * 14.0).clamp(0.0, 1.0);
+        self.eye_height += (target_eye - self.eye_height) * blend;
+
+        let cur_box = Aabb::from_feet_height(self.feet_pos, active_height);
         self.in_water = cur_box.intersects_water(world);
         self.on_ladder = cur_box.intersects_ladder(world);
+
+        let sneak_mult = if self.sneaking && !self.in_water && !self.on_ladder {
+            SNEAK_SPEED_MULT
+        } else {
+            1.0
+        };
+        let eff_wish_x = wish_vel_xz[0] * sneak_mult;
+        let eff_wish_z = wish_vel_xz[1] * sneak_mult;
+
         if self.on_ladder {
-            self.velocity[0] = wish_vel_xz[0].clamp(-2.8, 2.8);
-            self.velocity[2] = wish_vel_xz[1].clamp(-2.8, 2.8);
-            if jump || wish_vel_xz[0].abs() > 0.1 || wish_vel_xz[1].abs() > 0.1 {
+            self.velocity[0] = eff_wish_x.clamp(-2.8, 2.8);
+            self.velocity[2] = eff_wish_z.clamp(-2.8, 2.8);
+            if self.sneaking && !jump {
+                self.velocity[1] = 0.0;
+            } else if jump || eff_wish_x.abs() > 0.1 || eff_wish_z.abs() > 0.1 {
                 self.velocity[1] = 3.6;
             } else {
                 self.velocity[1] = -2.0;
             }
         } else if self.in_water {
-            self.velocity[0] = wish_vel_xz[0] * 0.72;
-            self.velocity[2] = wish_vel_xz[1] * 0.72;
+            self.velocity[0] = eff_wish_x * 0.72;
+            self.velocity[2] = eff_wish_z * 0.72;
             if jump {
                 self.velocity[1] = 4.2;
                 self.on_ground = false;
+            } else if self.sneaking {
+                self.velocity[1] = -3.2;
             } else {
                 self.velocity[1] = (self.velocity[1] * 0.80 - 4.5 * dt).max(-2.4);
             }
         } else {
-            self.velocity[0] = wish_vel_xz[0];
-            self.velocity[2] = wish_vel_xz[1];
+            self.velocity[0] = eff_wish_x;
+            self.velocity[2] = eff_wish_z;
             if jump && self.on_ground {
                 self.velocity[1] = JUMP_VELOCITY_MPS;
                 self.on_ground = false;
@@ -260,13 +317,14 @@ impl PlayerBody {
         }
 
         let dy = self.velocity[1] * dt;
-        let dx = self.velocity[0] * dt;
-        let dz = self.velocity[2] * dt;
+        let mut dx = self.velocity[0] * dt;
+        let mut dz = self.velocity[2] * dt;
 
         // Resolve Y axis first (accurate ground & ceiling detection)
         self.on_ground = false;
         let next_y = self.feet_pos[1] + dy;
-        let cand_y = Aabb::from_feet([self.feet_pos[0], next_y, self.feet_pos[2]]);
+        let cand_y =
+            Aabb::from_feet_height([self.feet_pos[0], next_y, self.feet_pos[2]], active_height);
         if !cand_y.intersects_solid(world) {
             self.feet_pos[1] = next_y;
         } else {
@@ -274,7 +332,7 @@ impl PlayerBody {
                 // Snap cleanly onto top surface of supporting block
                 self.feet_pos[1] = (self.feet_pos[1] + 1e-4).floor();
                 // Ensure non-overlapping if already slightly below integer plane
-                while Aabb::from_feet(self.feet_pos).intersects_solid(world) {
+                while Aabb::from_feet_height(self.feet_pos, active_height).intersects_solid(world) {
                     self.feet_pos[1] += 1.0;
                 }
                 self.on_ground = true;
@@ -282,9 +340,46 @@ impl PlayerBody {
             self.velocity[1] = 0.0;
         }
 
+        // Vanilla Sneak Ledge-Guard: while crouching on ground, clamp dx/dz so footprint never leaves solid ground!
+        if self.sneaking && self.on_ground {
+            let probe_y = self.feet_pos[1] - 0.06;
+            let has_support = |px: f64, pz: f64| -> bool {
+                Aabb::from_feet_height([px, probe_y, pz], 0.05).intersects_solid(world)
+            };
+            while dx.abs() > 1e-4 && !has_support(self.feet_pos[0] + dx, self.feet_pos[2]) {
+                if dx.abs() < 0.02 {
+                    dx = 0.0;
+                } else {
+                    dx -= dx.signum() * 0.02;
+                }
+            }
+            while dz.abs() > 1e-4 && !has_support(self.feet_pos[0], self.feet_pos[2] + dz) {
+                if dz.abs() < 0.02 {
+                    dz = 0.0;
+                } else {
+                    dz -= dz.signum() * 0.02;
+                }
+            }
+            while (dx.abs() > 1e-4 || dz.abs() > 1e-4)
+                && !has_support(self.feet_pos[0] + dx, self.feet_pos[2] + dz)
+            {
+                if dx.abs() < 0.02 {
+                    dx = 0.0;
+                } else {
+                    dx -= dx.signum() * 0.02;
+                }
+                if dz.abs() < 0.02 {
+                    dz = 0.0;
+                } else {
+                    dz -= dz.signum() * 0.02;
+                }
+            }
+        }
+
         // Resolve X axis
         let next_x = self.feet_pos[0] + dx;
-        let cand_x = Aabb::from_feet([next_x, self.feet_pos[1], self.feet_pos[2]]);
+        let cand_x =
+            Aabb::from_feet_height([next_x, self.feet_pos[1], self.feet_pos[2]], active_height);
         if !cand_x.intersects_solid(world) {
             self.feet_pos[0] = next_x;
         } else {
@@ -293,7 +388,8 @@ impl PlayerBody {
 
         // Resolve Z axis
         let next_z = self.feet_pos[2] + dz;
-        let cand_z = Aabb::from_feet([self.feet_pos[0], self.feet_pos[1], next_z]);
+        let cand_z =
+            Aabb::from_feet_height([self.feet_pos[0], self.feet_pos[1], next_z], active_height);
         if !cand_z.intersects_solid(world) {
             self.feet_pos[2] = next_z;
         } else {
@@ -496,5 +592,33 @@ mod tests {
         assert!(world.is_solid_block(3, -59, 2));
         world.set_block(3, -59, 2, 7252);
         assert!(!world.is_solid_block(3, -59, 2));
+    }
+
+    #[test]
+    fn sneaking_lowers_eye_height_and_ledge_guard_clamps_platform_edge() {
+        let mut world = ClientWorldMap::new();
+        let mut sections: Vec<ChunkSection> = (0..OVERWORLD_SECTIONS)
+            .map(|_| ChunkSection::new_air())
+            .collect();
+        // Single 1x1 stone pillar top at world (4, -60, 4) -> top surface at y = -59.0
+        sections[0].set(4, 4, 4, generated_blocks::default_state::STONE);
+        world.insert_chunk(ChunkPos { x: 0, z: 0 }, sections);
+
+        let mut body = PlayerBody::new([4.5, -59.0, 4.5]);
+        for _ in 0..40 {
+            body.step_with_sneak(&world, [4.317, 0.0], false, true, 0.05);
+        }
+        assert!(body.sneaking);
+        assert!(body.on_ground);
+        // Ledge-guard must keep feet_pos[0] within 4.0..=5.3 (never falling off the single block at x=4..5!)
+        assert!(body.feet_pos[1] >= -59.001);
+        assert!(body.feet_pos[0] <= 5.31);
+        assert!((body.eye_height - PLAYER_EYE_CROUCH).abs() < 0.02);
+
+        // Releasing Shift allows walking right off the edge and falling below y = -59.0
+        for _ in 0..25 {
+            body.step_with_sneak(&world, [4.317, 0.0], false, false, 0.05);
+        }
+        assert!(body.feet_pos[1] < -59.2);
     }
 }

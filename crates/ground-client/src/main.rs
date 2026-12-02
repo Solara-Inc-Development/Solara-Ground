@@ -5,11 +5,12 @@ use anyhow::{Context, Result, bail};
 use clap::Parser;
 use glam::Vec3;
 use ground_audio::{SfxEvent, SoundTriggerQueue};
-use ground_data::entity_hitbox;
+use ground_data::{ClientToolCategory, ClientToolTier, entity_hitbox, item_tool_spec};
 use ground_protocol::client::{ClientConnection, login_online, ping_server};
 use ground_protocol::config_play::{
-    PlayServerEvent, bootstrap_play_session, complete_configuration, encode_attack_entity,
-    encode_chat_command, encode_chat_message, encode_move_player_pos_rot, encode_perform_respawn,
+    PlayServerEvent, PlayerInputFlags, bootstrap_play_session, complete_configuration,
+    encode_abort_destroy_block, encode_attack_entity, encode_chat_command, encode_chat_message,
+    encode_move_player_pos_rot, encode_perform_respawn, encode_player_input,
     encode_request_command_suggestions, encode_set_carried_item, encode_start_destroy_block,
     encode_stop_destroy_block, encode_swing_arm, encode_use_item_air, encode_use_item_on,
     read_next_play_event,
@@ -22,6 +23,7 @@ use ground_render::{
 };
 use ground_world::assets::LocalMojangAssets;
 use ground_world::mesh::mesh_chunk_column;
+use ground_world::mining::{ClientMiningTracker, MiningNetworkEvent, MiningTier, MiningTool};
 use ground_world::physics::{ClientWorldMap, PlayerBody, raycast_blocks};
 use ground_world::{
     ChunkPos, OVERWORLD_MIN_Y, OVERWORLD_SECTIONS, decode_and_mesh_chunks_parallel,
@@ -150,16 +152,51 @@ fn raycast_entity_target(
     best.map(|(_, id)| id)
 }
 
-fn spawn_live_network_bridge(
-    mut conn: ClientConnection,
-    mut world_map: ClientWorldMap,
-    mut chunk_meshes: HashMap<ChunkPos, Vec<WorldSectionMesh>>,
+const fn map_mining_tool(cat: ClientToolCategory) -> MiningTool {
+    match cat {
+        ClientToolCategory::None => MiningTool::None,
+        ClientToolCategory::Pickaxe => MiningTool::Pickaxe,
+        ClientToolCategory::Axe => MiningTool::Axe,
+        ClientToolCategory::Shovel => MiningTool::Shovel,
+        ClientToolCategory::Hoe => MiningTool::Hoe,
+        ClientToolCategory::Sword => MiningTool::Sword,
+        ClientToolCategory::Shears => MiningTool::Shears,
+    }
+}
+
+const fn map_mining_tier(tier: ClientToolTier) -> MiningTier {
+    match tier {
+        ClientToolTier::None => MiningTier::None,
+        ClientToolTier::WoodOrGold => MiningTier::WoodOrGold,
+        ClientToolTier::Stone => MiningTier::Stone,
+        ClientToolTier::Iron => MiningTier::Iron,
+        ClientToolTier::Diamond => MiningTier::Diamond,
+        ClientToolTier::Netherite => MiningTier::Netherite,
+    }
+}
+
+struct LiveBridgeInit {
+    world_map: ClientWorldMap,
+    chunk_meshes: HashMap<ChunkPos, Vec<WorldSectionMesh>>,
     initial_entities: Vec<RemoteEntityVisual>,
+    initial_inventory: [(u32, u8); 40],
     local_entity_id: i32,
     spawn_feet: [f64; 3],
     assets_dir: PathBuf,
-) -> LiveRenderBridge {
+}
+
+fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -> LiveRenderBridge {
     use generated_packets::play::serverbound as c2s;
+
+    let LiveBridgeInit {
+        mut world_map,
+        mut chunk_meshes,
+        initial_entities,
+        initial_inventory,
+        local_entity_id,
+        spawn_feet,
+        assets_dir,
+    } = init;
 
     let (scene_tx, scene_rx) = mpsc::channel::<RenderSceneUpdate>();
     let (action_tx, action_rx) = mpsc::channel::<ClientWindowAction>();
@@ -168,6 +205,10 @@ fn spawn_live_network_bridge(
         .into_iter()
         .map(|e| (e.entity_id, e))
         .collect();
+    let mut inv_items = [0u32; 36];
+    for (idx, &(iid, cnt)) in initial_inventory.iter().take(36).enumerate() {
+        inv_items[idx] = if cnt > 0 { iid } else { 0 };
+    }
 
     std::thread::spawn(move || {
         let Ok(rt) = tokio::runtime::Builder::new_multi_thread()
@@ -180,10 +221,12 @@ fn spawn_live_network_bridge(
 
         rt.block_on(async move {
             let mut body = PlayerBody::new(spawn_feet);
+            let mut mining_tracker = ClientMiningTracker::new();
             let mut sfx = SoundTriggerQueue::new(assets_dir);
             let mut next_seq = 1i32;
             let mut next_tab_tx = 100i32;
             let mut last_xp_level = 0i32;
+            let mut last_input_flags = 0u8;
             let mut net_accum = 0.0f64;
             let mut step_accum = 0.0f64;
             let mut drain_tick = tokio::time::interval(std::time::Duration::from_millis(16));
@@ -200,14 +243,30 @@ fn spawn_live_network_bridge(
                                     look_dir,
                                     wish_xz,
                                     jump,
+                                    sneak,
+                                    input_flags,
+                                    holding_attack,
+                                    selected_slot,
                                     survival_physics,
                                     yaw_deg,
                                     pitch_deg,
                                     dt,
                                 }) => {
+                                    if input_flags != last_input_flags {
+                                        last_input_flags = input_flags;
+                                        let _ = conn.send_packet(
+                                            c2s::PLAYER_INPUT,
+                                            &encode_player_input(PlayerInputFlags { raw: input_flags }),
+                                        ).await;
+                                    }
+
                                     let effective_eye = if survival_physics {
-                                        body.step(&world_map, wish_xz, jump, dt);
-                                        if body.on_ground && (wish_xz[0].abs() > 0.1 || wish_xz[1].abs() > 0.1) {
+                                        body.step_with_sneak(&world_map, wish_xz, jump, sneak, dt);
+                                        let _ = scene_tx.send(RenderSceneUpdate::SneakState(body.sneaking));
+                                        if body.on_ground
+                                            && !body.sneaking
+                                            && (wish_xz[0].abs() > 0.1 || wish_xz[1].abs() > 0.1)
+                                        {
                                             step_accum += dt;
                                             if step_accum >= 0.38 {
                                                 step_accum = 0.0;
@@ -226,14 +285,89 @@ fn spawn_live_network_bridge(
                                         });
                                         eye
                                     } else {
+                                        body.sneaking = false;
+                                        let _ = scene_tx.send(RenderSceneUpdate::SneakState(false));
                                         body.feet_pos = [eye_pos[0], eye_pos[1] - 1.62, eye_pos[2]];
                                         body.velocity = [0.0, 0.0, 0.0];
                                         eye_pos
                                     };
 
-                                    let target = raycast_blocks(&world_map, effective_eye, look_dir, 6.0)
-                                        .map(|h| [h.block_pos.0, h.block_pos.1, h.block_pos.2]);
+                                    let ray_hit = raycast_blocks(&world_map, effective_eye, look_dir, 6.0);
+                                    let target = ray_hit.map(|h| [h.block_pos.0, h.block_pos.1, h.block_pos.2]);
                                     let _ = scene_tx.send(RenderSceneUpdate::TargetBlock(target));
+
+                                    let entity_blocking = raycast_entity_target(&entities, effective_eye, look_dir, 3.8).is_some();
+                                    let ray_mining = ray_hit.map(|h| {
+                                        let st = world_map.get_block(h.block_pos.0, h.block_pos.1, h.block_pos.2);
+                                        (h.block_pos, h.face_direction as u8, st)
+                                    });
+                                    let held_item = inv_items[selected_slot.min(8)];
+                                    let (cat, tier, spd) = item_tool_spec(held_item);
+                                    let mining_events = mining_tracker.step(
+                                        holding_attack && !entity_blocking,
+                                        !survival_physics,
+                                        ray_mining,
+                                        map_mining_tool(cat),
+                                        map_mining_tier(tier),
+                                        spd,
+                                        if survival_physics { body.on_ground } else { true },
+                                        if survival_physics { body.in_water } else { false },
+                                        dt as f32,
+                                    );
+                                    for mev in mining_events {
+                                        match mev {
+                                            MiningNetworkEvent::Start { pos, face } => {
+                                                let seq = next_seq;
+                                                next_seq += 1;
+                                                let _ = conn.send_packet(
+                                                    c2s::PLAYER_ACTION,
+                                                    &encode_start_destroy_block(pos, face, seq),
+                                                ).await;
+                                            }
+                                            MiningNetworkEvent::Abort { pos, face } => {
+                                                let seq = next_seq;
+                                                next_seq += 1;
+                                                let _ = conn.send_packet(
+                                                    c2s::PLAYER_ACTION,
+                                                    &encode_abort_destroy_block(pos, face, seq),
+                                                ).await;
+                                            }
+                                            MiningNetworkEvent::InstantBreak { pos, face } => {
+                                                sfx.trigger_spatial(
+                                                    SfxEvent::BlockBreak,
+                                                    [effective_eye[0] as f32, effective_eye[1] as f32, effective_eye[2] as f32],
+                                                    [pos.0 as f32, pos.1 as f32, pos.2 as f32],
+                                                );
+                                                let s0 = next_seq;
+                                                let s1 = next_seq + 1;
+                                                next_seq += 2;
+                                                let _ = conn.send_packet(
+                                                    c2s::PLAYER_ACTION,
+                                                    &encode_start_destroy_block(pos, face, s0),
+                                                ).await;
+                                                let _ = conn.send_packet(
+                                                    c2s::PLAYER_ACTION,
+                                                    &encode_stop_destroy_block(pos, face, s1),
+                                                ).await;
+                                            }
+                                            MiningNetworkEvent::Finish { pos, face } => {
+                                                sfx.trigger_spatial(
+                                                    SfxEvent::BlockBreak,
+                                                    [effective_eye[0] as f32, effective_eye[1] as f32, effective_eye[2] as f32],
+                                                    [pos.0 as f32, pos.1 as f32, pos.2 as f32],
+                                                );
+                                                let seq = next_seq;
+                                                next_seq += 1;
+                                                let _ = conn.send_packet(
+                                                    c2s::PLAYER_ACTION,
+                                                    &encode_stop_destroy_block(pos, face, seq),
+                                                ).await;
+                                            }
+                                        }
+                                    }
+                                    let _ = scene_tx.send(RenderSceneUpdate::LocalCrackOverlay(
+                                        mining_tracker.active_crack(),
+                                    ));
 
                                     net_accum += dt;
                                     if net_accum >= 0.05 {
@@ -263,23 +397,6 @@ fn spawn_live_network_bridge(
                                         let _ = conn.send_packet(
                                             c2s::ATTACK,
                                             &encode_attack_entity(target_entity),
-                                        ).await;
-                                    } else if let Some(hit) = raycast_blocks(&world_map, eye_pos, look_dir, 6.0) {
-                                        sfx.trigger_spatial(
-                                            SfxEvent::BlockBreak,
-                                            [eye_pos[0] as f32, eye_pos[1] as f32, eye_pos[2] as f32],
-                                            [hit.block_pos.0 as f32, hit.block_pos.1 as f32, hit.block_pos.2 as f32],
-                                        );
-                                        let seq_start = next_seq;
-                                        let seq_stop = next_seq + 1;
-                                        next_seq += 2;
-                                        let _ = conn.send_packet(
-                                            c2s::PLAYER_ACTION,
-                                            &encode_start_destroy_block(hit.block_pos, hit.face_direction as u8, seq_start),
-                                        ).await;
-                                        let _ = conn.send_packet(
-                                            c2s::PLAYER_ACTION,
-                                            &encode_stop_destroy_block(hit.block_pos, hit.face_direction as u8, seq_stop),
                                         ).await;
                                     }
                                 }
@@ -411,9 +528,22 @@ fn spawn_live_network_bridge(
                                         entity_type: ent.entity_type.max(0) as u32,
                                         feet_pos: Vec3::new(ent.position[0] as f32, ent.position[1] as f32, ent.position[2] as f32),
                                         yaw_deg: ent.yaw_deg,
+                                        sneaking: false,
                                     },
                                 );
                                 let _ = scene_tx.send(RenderSceneUpdate::Entities(entities.values().copied().collect()));
+                            }
+                            PlayServerEvent::EntityPoseFlags { entity_id, sneaking, .. } => {
+                                if let Some(e) = entities.get_mut(&entity_id) {
+                                    e.sneaking = sneaking;
+                                    let _ = scene_tx.send(RenderSceneUpdate::Entities(entities.values().copied().collect()));
+                                }
+                            }
+                            PlayServerEvent::BlockDestruction { breaker_id, pos, progress } => {
+                                let _ = scene_tx.send(RenderSceneUpdate::RemoteCrackOverlay {
+                                    breaker_id,
+                                    crack: (progress <= 9).then_some(([pos.0, pos.1, pos.2], progress)),
+                                });
                             }
                             PlayServerEvent::TeleportEntity(tp) => {
                                 if let Some(e) = entities.get_mut(&tp.entity_id) {
@@ -437,8 +567,11 @@ fn spawn_live_network_bridge(
                             PlayServerEvent::SetTime { day_time, .. } => {
                                 let _ = scene_tx.send(RenderSceneUpdate::DayTime(day_time));
                             }
-                            PlayServerEvent::SetPlayerInventory { slot, item_id, count } => {
-                                let _ = scene_tx.send(RenderSceneUpdate::InventorySlot { slot, item_id, count });
+                            PlayServerEvent::SetPlayerInventory { slot, item_id, count, damage } => {
+                                if slot < inv_items.len() {
+                                    inv_items[slot] = if count > 0 { item_id } else { 0 };
+                                }
+                                let _ = scene_tx.send(RenderSceneUpdate::InventorySlot { slot, item_id, count, damage });
                             }
                             PlayServerEvent::TakeItemEntity { .. } => {
                                 sfx.trigger_spatial(SfxEvent::ItemPickup, [0.0; 3], [0.0; 3]);
@@ -520,6 +653,7 @@ async fn run_gameplay_smoke_session(
     conn: &mut ClientConnection,
     world: &mut ClientWorldMap,
     spawn_pos: [f64; 3],
+    game_mode: u8,
 ) -> Result<()> {
     use generated_packets::play::serverbound as c2s;
 
@@ -548,6 +682,20 @@ async fn run_gameplay_smoke_session(
         &encode_start_destroy_block(target_break, 1, 1),
     )
     .await?;
+    if game_mode == 0 {
+        let st = world.get_block(target_break.0, target_break.1, target_break.2);
+        let inc = ground_world::mining::mining_progress_per_tick(
+            st,
+            MiningTool::None,
+            MiningTier::None,
+            1.0,
+            true,
+            false,
+        )
+        .unwrap_or(0.05);
+        let wait_ms = ((1.0 / inc).ceil() as u64) * 50 + 50;
+        tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+    }
     conn.send_packet(
         c2s::PLAYER_ACTION,
         &encode_stop_destroy_block(target_break, 1, 2),
@@ -820,21 +968,119 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
         bail!("did not receive MC 26.3 SET_TIME WorldClock update for /time sunset");
     }
 
-    // 4. Survival Block Break -> LEVEL_EVENT(2001) block-break particles + Floating 3D ITEM drop + Auto-Pickup (TAKE_ITEM_ENTITY)
+    // 4. Phase 7 + Phase 11 Survival Mining:
+    //    - Reject impossibly fast 0ms break on diamond_ore
+    //    - Hold mining with Iron Pickaxe -> verify live BLOCK_DESTRUCTION (0..=9) crack stages on Client A
+    //    - Verify diamond harvest + tool durability loss (minecraft:damage = 3 -> damage == 1)
+    conn_a
+        .send_packet(
+            c2s::CHAT_COMMAND,
+            &encode_chat_command("setblock 8 -58 7 diamond_ore"),
+        )
+        .await?;
+    for _ in 0..1024 {
+        if let PlayServerEvent::BlockUpdate {
+            pos: (8, -58, 7),
+            state_id,
+        } = read_next_play_event(&mut conn_b).await?
+            && state_id != ground_world::generated_blocks::default_state::AIR
+        {
+            break;
+        }
+    }
+
+    // Impossibly fast 0ms Survival break on diamond_ore must be rejected & restored by server!
     conn_b
         .send_packet(
             c2s::PLAYER_ACTION,
-            &encode_start_destroy_block((8, -59, 7), 1, 50),
+            &encode_start_destroy_block((8, -58, 7), 1, 48),
         )
         .await?;
     conn_b
         .send_packet(
             c2s::PLAYER_ACTION,
-            &encode_stop_destroy_block((8, -59, 7), 1, 51),
+            &encode_stop_destroy_block((8, -58, 7), 1, 49),
         )
         .await?;
+    let mut saw_fast_break_reject = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::BlockUpdate {
+            pos: (8, -58, 7),
+            state_id,
+        } = read_next_play_event(&mut conn_b).await?
+            && state_id != ground_world::generated_blocks::default_state::AIR
+        {
+            saw_fast_break_reject = true;
+            break;
+        }
+    }
+    if !saw_fast_break_reject {
+        bail!("expected server to reject impossibly fast 0ms Survival break on diamond_ore");
+    }
+
+    // Equip Client B with iron_pickaxe in hotbar slot 0 and mine diamond_ore at real speed (15 ticks = 750ms)!
+    conn_b
+        .send_packet(c2s::CHAT_COMMAND, &encode_chat_command("clear"))
+        .await?;
+    conn_b
+        .send_packet(c2s::SET_CARRIED_ITEM, &encode_set_carried_item(0))
+        .await?;
+    conn_b
+        .send_packet(
+            c2s::CHAT_COMMAND,
+            &encode_chat_command("give iron_pickaxe 1"),
+        )
+        .await?;
+    for _ in 0..1024 {
+        if let PlayServerEvent::SetPlayerInventory {
+            slot: 0,
+            item_id,
+            count: 1,
+            damage: 0,
+        } = read_next_play_event(&mut conn_b).await?
+            && item_id == ground_data::generated_items::id::IRON_PICKAXE
+        {
+            break;
+        }
+    }
+
+    conn_b
+        .send_packet(
+            c2s::PLAYER_ACTION,
+            &encode_start_destroy_block((8, -58, 7), 1, 50),
+        )
+        .await?;
+    tokio::time::sleep(std::time::Duration::from_millis(820)).await;
+    conn_b
+        .send_packet(
+            c2s::PLAYER_ACTION,
+            &encode_stop_destroy_block((8, -58, 7), 1, 51),
+        )
+        .await?;
+
+    let mut saw_remote_crack_stage = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::BlockDestruction {
+            breaker_id,
+            pos: (8, -58, 7),
+            progress,
+        } = read_next_play_event(&mut conn_a).await?
+            && breaker_id == boot_b.join_info.entity_id
+            && progress <= 9
+        {
+            saw_remote_crack_stage = true;
+            break;
+        }
+    }
+    if !saw_remote_crack_stage {
+        bail!(
+            "expected Client A to receive s2c::BLOCK_DESTRUCTION crack stage (0..=9) from Client B"
+        );
+    }
+
     let mut saw_break_particles = false;
     let mut saw_item_pickup = false;
+    let mut saw_pickaxe_wear = false;
     for _ in 0..1024 {
         match read_next_play_event(&mut conn_b).await? {
             PlayServerEvent::LevelEvent {
@@ -845,9 +1091,17 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
             PlayServerEvent::TakeItemEntity { amount, .. } if amount >= 1 => {
                 saw_item_pickup = true;
             }
+            PlayServerEvent::SetPlayerInventory {
+                slot: 0,
+                item_id,
+                count: 1,
+                damage,
+            } if item_id == ground_data::generated_items::id::IRON_PICKAXE && damage >= 1 => {
+                saw_pickaxe_wear = true;
+            }
             _ => {}
         }
-        if saw_break_particles && saw_item_pickup {
+        if saw_break_particles && saw_item_pickup && saw_pickaxe_wear {
             break;
         }
     }
@@ -855,8 +1109,43 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
         bail!("expected LEVEL_EVENT(2001) block-break particle broadcast");
     }
     if !saw_item_pickup {
-        bail!("expected Client B to auto-pickup dropped block item (TAKE_ITEM_ENTITY)");
+        bail!("expected Client B to harvest and auto-pickup diamond from diamond_ore");
     }
+    if !saw_pickaxe_wear {
+        bail!("expected iron_pickaxe durability damage >= 1 via minecraft:damage component");
+    }
+
+    // Phase 11 Sneak Sync: Client B sends c2s::PLAYER_INPUT (SHIFT = 0x20) -> Client A receives Crouch Pose!
+    conn_b
+        .send_packet(
+            c2s::PLAYER_INPUT,
+            &encode_player_input(PlayerInputFlags {
+                raw: PlayerInputFlags::SHIFT,
+            }),
+        )
+        .await?;
+    let mut saw_crouch_pose = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::EntityPoseFlags {
+            entity_id,
+            sneaking: true,
+            ..
+        } = read_next_play_event(&mut conn_a).await?
+            && entity_id == boot_b.join_info.entity_id
+        {
+            saw_crouch_pose = true;
+            break;
+        }
+    }
+    if !saw_crouch_pose {
+        bail!("expected Client A to receive SET_ENTITY_DATA crouch pose for sneaking Client B");
+    }
+    conn_b
+        .send_packet(
+            c2s::PLAYER_INPUT,
+            &encode_player_input(PlayerInputFlags { raw: 0 }),
+        )
+        .await?;
 
     // 5. Phase 8 Weather Rain broadcast (/weather rain -> GAME_EVENT WeatherRain(true))
     conn_a
@@ -915,6 +1204,7 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
             slot: 38,
             item_id,
             count: 1,
+            ..
         } = read_next_play_event(&mut conn_a).await?
             && item_id == ground_data::generated_items::id::IRON_CHESTPLATE
         {
@@ -1034,36 +1324,42 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
                 entity_type: ENTITY_TYPE_PLAYER as u32,
                 feet_pos: Vec3::new(8.0, -58.0, 8.0),
                 yaw_deg: 90.0,
+                sneaking: false,
             },
             RemoteEntityVisual {
                 entity_id: 9001,
                 entity_type: ground_data::generated_entities::id::CREEPER,
                 feet_pos: Vec3::new(10.0, -58.0, 8.0),
                 yaw_deg: 0.0,
+                sneaking: false,
             },
             RemoteEntityVisual {
                 entity_id: 9002,
                 entity_type: ground_data::generated_entities::id::SKELETON,
                 feet_pos: Vec3::new(12.0, -58.0, 8.0),
                 yaw_deg: 45.0,
+                sneaking: false,
             },
             RemoteEntityVisual {
                 entity_id: 9003,
                 entity_type: ground_data::generated_entities::id::SPIDER,
                 feet_pos: Vec3::new(14.0, -58.0, 8.0),
                 yaw_deg: 180.0,
+                sneaking: false,
             },
             RemoteEntityVisual {
                 entity_id: 9004,
                 entity_type: ground_data::generated_entities::id::CHICKEN,
                 feet_pos: Vec3::new(6.0, -58.0, 8.0),
                 yaw_deg: 270.0,
+                sneaking: false,
             },
             RemoteEntityVisual {
                 entity_id: 9005,
                 entity_type: ground_data::generated_entities::id::ARROW,
                 feet_pos: Vec3::new(8.0, -56.5, 10.0),
                 yaw_deg: 0.0,
+                sneaking: false,
             },
         ],
         Some(RemoteEntityVisual {
@@ -1071,6 +1367,7 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
             entity_type: ENTITY_TYPE_PLAYER as u32,
             feet_pos: Vec3::new(8.0, -58.0, 6.0),
             yaw_deg: 0.0,
+            sneaking: true,
         }),
         pw.particles(),
         Some([8, -59, 8]),
@@ -1097,12 +1394,12 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
             ("SPEED 20S".into(), [92, 212, 250, 245]),
             ("NIGHT VIS 30S".into(), [112, 242, 148, 245]),
         ],
-        chat_lines: vec!["Playable Phase 10 Effects/Beds/TorchLight verified!".into()],
+        chat_lines: vec!["Playable Phase 11 Mining/Durability/Sneak verified!".into()],
         ..Default::default()
     });
 
     println!(
-        "Phase 10 Playable Survival Smoke OK | Chunks: {} (GreedyQuads: {}, MegaVboKB: {}) | StarterMobs: {} | Effects+BedSleep+Armor+XP+3DArrow+Door: true | BreakParticles+ItemPickup: true | WeatherRain: true | PvP+Respawn: true | EntityParticleTris: {} | PlayableUiVerts: {}",
+        "Phase 11 Playable Survival Smoke OK | Chunks: {} (GreedyQuads: {}, MegaVboKB: {}) | StarterMobs: {} | MiningCracks+Durability+SneakPose: true | Effects+BedSleep+Armor+XP+3DArrow+Door: true | BreakParticles+ItemPickup: true | WeatherRain: true | PvP+Respawn: true | EntityParticleTris: {} | PlayableUiVerts: {}",
         boot_a.raw_chunk_packets.len(),
         initial_quads,
         (mega.vertices.len() * 8) / 1024,
@@ -1255,12 +1552,18 @@ async fn main() -> Result<()> {
                     e.position[2] as f32,
                 ),
                 yaw_deg: e.yaw_deg,
+                sneaking: false,
             })
             .collect();
 
         if cli.gameplay_smoke {
-            return run_gameplay_smoke_session(&mut conn, &mut world_map, bootstrap.spawn.position)
-                .await;
+            return run_gameplay_smoke_session(
+                &mut conn,
+                &mut world_map,
+                bootstrap.spawn.position,
+                bootstrap.join_info.game_mode,
+            )
+            .await;
         }
 
         let cam = VoxelCamera {
@@ -1294,12 +1597,15 @@ async fn main() -> Result<()> {
 
         let bridge = spawn_live_network_bridge(
             conn,
-            world_map,
-            chunk_meshes,
-            initial_entities.clone(),
-            bootstrap.join_info.entity_id,
-            bootstrap.spawn.position,
-            cli.assets_dir.clone(),
+            LiveBridgeInit {
+                world_map,
+                chunk_meshes,
+                initial_entities: initial_entities.clone(),
+                initial_inventory: bootstrap.initial_inventory,
+                local_entity_id: bootstrap.join_info.entity_id,
+                spawn_feet: bootstrap.spawn.position,
+                assets_dir: cli.assets_dir.clone(),
+            },
         );
         return run_voxel_window(WindowLaunchConfig {
             title: format!(
@@ -1314,6 +1620,7 @@ async fn main() -> Result<()> {
             initial_health: bootstrap.initial_health,
             initial_day_time: bootstrap.initial_day_time,
             initial_inventory: bootstrap.initial_inventory,
+            initial_inventory_damage: bootstrap.initial_inventory_damage,
             initial_xp: bootstrap.initial_xp,
             initial_survival: bootstrap.join_info.game_mode == 0,
             initial_chunks: chunk_count,

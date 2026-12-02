@@ -1,19 +1,45 @@
 use ground_audio::{
     SAMPLE_RATE_HZ, SfxEvent, SoundTriggerQueue, encode_wav_16bit_mono, synthesize_clean_room_pcm,
 };
-use ground_data::{entity_hitbox, generated_entities, generated_items};
+use ground_data::{
+    ClientToolCategory, ClientToolTier, entity_hitbox, generated_entities, generated_items,
+    item_max_durability, item_tool_spec,
+};
 use ground_effects::ClientEffects;
 use ground_particles::ParticleWorld;
 use ground_progression::ProgressionState;
-use ground_ui::{HudModel, build_full_ui_vertices};
+use ground_ui::{HudModel, UiSlotDisplay, build_full_ui_vertices, durability_bar_color_and_ratio};
 use ground_world::ChunkSection;
 use ground_world::mesh::mesh_section;
+use ground_world::mining::{MiningTier, MiningTool, crack_stage, mining_progress_per_tick};
 
 #[test]
 fn cross_crate_client_data_ui_audio_particles_and_greedy_mesher_integration() {
     assert!(generated_items::by_key("netherite_pickaxe").is_some());
     assert_eq!(entity_hitbox(generated_entities::id::ZOMBIE), (0.6, 1.95));
     assert_eq!(entity_hitbox(generated_entities::id::SPIDER), (1.4, 0.9));
+    assert_eq!(
+        item_max_durability(generated_items::id::IRON_PICKAXE),
+        Some(250)
+    );
+    assert_eq!(
+        item_tool_spec(generated_items::id::DIAMOND_PICKAXE),
+        (ClientToolCategory::Pickaxe, ClientToolTier::Diamond, 8.0)
+    );
+    assert_eq!(crack_stage(0.73), Some(7));
+    assert!(
+        mining_progress_per_tick(
+            ground_world::generated_blocks::default_state::STONE,
+            MiningTool::Pickaxe,
+            MiningTier::Iron,
+            6.0,
+            true,
+            false,
+        )
+        .unwrap()
+            > 0.10
+    );
+    assert!(durability_bar_color_and_ratio(40, 250).is_some());
 
     let mut pw = ParticleWorld::new();
     pw.spawn_block_break([0, -60, 0], [120, 120, 120, 255]);
@@ -47,12 +73,13 @@ fn cross_crate_client_data_ui_audio_particles_and_greedy_mesher_integration() {
     let mut sfx = SoundTriggerQueue::new("./assets");
     assert!(sfx.trigger_spatial(SfxEvent::Footstep, [0.0; 3], [1.0, 0.0, 0.0]) > 900);
 
-    let ui = build_full_ui_vertices(&HudModel {
+    let mut hud = HudModel {
         width: 1920,
         height: 1080,
-        selected_slot: 4,
+        selected_slot: 0,
         health: 20.0,
         food: 20,
+        sneaking: true,
         inventory_open: true,
         chat_open: true,
         chat_input: "/craft wooden_pickaxe".into(),
@@ -63,6 +90,15 @@ fn cross_crate_client_data_ui_audio_particles_and_greedy_mesher_integration() {
         entity_count: 4,
         chat_lines: vec!["Solara-Ground playable integration test".into()],
         ..Default::default()
-    });
+    };
+    hud.inventory_slots[0] = UiSlotDisplay {
+        count: 1,
+        damage: 12,
+        max_damage: 250,
+        label: "iron_pickaxe",
+        top_color: [228, 232, 238, 255],
+        side_color: [178, 184, 192, 255],
+    };
+    let ui = build_full_ui_vertices(&hud);
     assert!(ui.len() > 1000);
 }

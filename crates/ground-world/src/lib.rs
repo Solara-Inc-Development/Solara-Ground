@@ -4,6 +4,7 @@
 pub mod assets;
 pub mod generated_blocks;
 pub mod mesh;
+pub mod mining;
 pub mod physics;
 
 use ground_protocol::buf::PacketReader;

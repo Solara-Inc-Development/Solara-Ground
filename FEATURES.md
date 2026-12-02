@@ -1,11 +1,11 @@
 # FEATURES.md — Solara-Ground Feature Matrix
 
 > **Target Minecraft Version:** Java Edition **`26.3`** (*Wilderness Bound*, Protocol **`777`**)  
-> **Current Baseline:** `Phase 10 Complete`
+> **Current Baseline:** `Phase 11 Complete`
 
 ---
 
-## 1. Implemented & Verified Features (`Phases 0–10`)
+## 1. Implemented & Verified Features (`Phases 0–11`)
 
 ### Protocol, Authentication & Asset Safety
 - [x] Connects to standard MC `26.3` (`777`) servers (Vanilla, Paper, Purpur, Velocity/BungeeCord, `Solara-Sky`)
@@ -24,7 +24,8 @@
 ### Physics, Camera, 3D Entities & Particles
 - [x] FPS mouse-look, Survival `WASD` walking/sprinting, `Space` jumping, `F` fly toggle & `F5` third-person camera
 - [x] AABB collision physics, water buoyancy & `Space` swimming, `ladder` climbing/descent & open `oak_door` pass-through
-- [x] 3D DDA block raycasting + `12`-edge block target wireframe box + first-person swinging hand/item
+- [x] `3D` DDA block raycasting + `12`-edge block target wireframe box + first-person swinging hand/item
+- [x] **Phase 11 Mining, Durability & Sneak:** Survival block-hardness hold timer (`START_DESTROY_BLOCK` / `ABORT_DESTROY_BLOCK` / `STOP_DESTROY_BLOCK`), `0..=9` local & remote (`s2c::BLOCK_DESTRUCTION` `0x05`) 3D crack overlay, `minecraft:damage` (`id = 3`) durability bars (`green -> yellow -> red`) in hotbar & inventory, and `ShiftLeft` sneaking (`1.5 m` crouch hitbox, `1.27 m` eye height, `0.30x` speed, `on_ground` ledge-guard & `c2s::PLAYER_INPUT` `0x2B` sync)
 - [x] `3D` multiplayer players, `8` Overworld mob models (`Pig`, `Cow`, `Sheep`, `Chicken`, `Zombie`, `Skeleton`, `Spider`, `Creeper`), spinning `3D` dropped items & flying `3D` Arrows
 - [x] `3D` voxel block-break particle bursts (`LEVEL_EVENT` `2001`), melee hit sparks & Overworld falling Rain streaks
 
@@ -40,7 +41,6 @@
 
 - **Container GUIs:** Currently uses the keyboard-driven `E` overlay; full mouse drag/drop `OPEN_SCREEN` / `CONTAINER_CLICK` screens arrive in **Phase 12**.
 - **Block Geometry:** Non-cube blocks currently use tinted voxel cells; full JSON `models/block/*.json` non-cube meshes, texture atlas and smooth lighting arrive in **Phase 14**.
-- **Mining & Durability:** Left-click currently dispatches immediate break packets; block-hardness hold timers, `0..9` crack stages, durability bars, and `Shift` sneak ledge-guard arrive in **Phase 11**.
 
 ---
 

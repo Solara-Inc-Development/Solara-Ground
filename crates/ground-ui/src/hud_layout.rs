@@ -17,9 +17,53 @@ pub static QUICK_CRAFT_RECIPES: &[(&str, &str)] = &[
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UiSlotDisplay {
     pub count: u8,
+    pub damage: u16,
+    pub max_damage: u16,
     pub label: &'static str,
     pub top_color: [u8; 4],
     pub side_color: [u8; 4],
+}
+
+/// Computes Vanilla-style `(rgba, remaining_ratio)` for a damaged item's durability bar (`green -> yellow -> red`).
+pub fn durability_bar_color_and_ratio(damage: u16, max_damage: u16) -> Option<([u8; 4], f32)> {
+    if damage == 0 || max_damage == 0 {
+        return None;
+    }
+    let rem =
+        ((f32::from(max_damage.saturating_sub(damage))) / f32::from(max_damage)).clamp(0.0, 1.0);
+    let color = if rem >= 0.5 {
+        let t = (rem - 0.5) * 2.0; // 0 = yellow, 1 = green
+        let r = (250.0 - 186.0 * t).round() as u8;
+        let g = (232.0 + 13.0 * t).round() as u8;
+        let b = (48.0 + 28.0 * t).round() as u8;
+        [r, g, b, 255]
+    } else {
+        let t = rem * 2.0; // 0 = red, 1 = yellow
+        let r = (245.0 + 5.0 * t).round() as u8;
+        let g = (48.0 + 184.0 * t).round() as u8;
+        [r, g, 48, 255]
+    };
+    Some((color, rem))
+}
+
+fn push_slot_durability_bar(
+    out: &mut Vec<UiVertex>,
+    screen: (f32, f32),
+    slot_rect: [f32; 3],
+    damage: u16,
+    max_damage: u16,
+) {
+    let Some((color, rem)) = durability_bar_color_and_ratio(damage, max_damage) else {
+        return;
+    };
+    let (sw, sh) = screen;
+    let [sx, sy, slot_size] = slot_rect;
+    let bar_w = (slot_size - 10.0).max(12.0);
+    let bx = sx + 5.0;
+    let by = sy + slot_size - 6.0;
+    push_rect_px(out, sw, sh, [bx, by, bar_w, 3.5], [10, 12, 16, 245]);
+    let fill_w = (bar_w * rem).max(1.5);
+    push_rect_px(out, sw, sh, [bx, by, fill_w, 2.5], color);
 }
 
 #[derive(Debug, Clone)]
@@ -38,6 +82,7 @@ pub struct HudModel {
     pub day_time_ticks: i64,
     pub hand_swing: f32,
     pub survival_physics: bool,
+    pub sneaking: bool,
     pub paused: bool,
     pub inventory_open: bool,
     pub chat_open: bool,
@@ -69,6 +114,7 @@ impl Default for HudModel {
             day_time_ticks: 1000,
             hand_swing: 0.0,
             survival_physics: true,
+            sneaking: false,
             paused: false,
             inventory_open: false,
             chat_open: false,
@@ -141,7 +187,11 @@ pub fn build_full_ui_vertices(m: &HudModel) -> Vec<UiVertex> {
             m.chunk_count,
             m.entity_count,
             if m.survival_physics {
-                "SURVIVAL"
+                if m.sneaking {
+                    "SURVIVAL [CROUCH]"
+                } else {
+                    "SURVIVAL"
+                }
             } else {
                 "FLY"
             }
@@ -489,6 +539,13 @@ pub fn build_full_ui_vertices(m: &HudModel) -> Vec<UiVertex> {
                     [255, 255, 255, 255],
                 );
             }
+            push_slot_durability_bar(
+                &mut out,
+                (sw, sh),
+                [sx, sy, slot_px],
+                slot_disp.damage,
+                slot_disp.max_damage,
+            );
         }
     }
 
@@ -622,6 +679,13 @@ pub fn build_full_ui_vertices(m: &HudModel) -> Vec<UiVertex> {
                         &cstr,
                         [255, 255, 255, 255],
                     );
+                    push_slot_durability_bar(
+                        &mut out,
+                        (sw, sh),
+                        [sx, sy, cell],
+                        s.damage,
+                        s.max_damage,
+                    );
                 }
             }
         }
@@ -654,6 +718,13 @@ pub fn build_full_ui_vertices(m: &HudModel) -> Vec<UiVertex> {
                     sh,
                     [sx + 7.0, hy + 16.0, cell - 14.0, cell - 23.0],
                     [s.side_color[0], s.side_color[1], s.side_color[2], 255],
+                );
+                push_slot_durability_bar(
+                    &mut out,
+                    (sw, sh),
+                    [sx, hy, cell],
+                    s.damage,
+                    s.max_damage,
                 );
             }
         }

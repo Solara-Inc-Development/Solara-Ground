@@ -5,7 +5,7 @@
 use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
-use ground_data::{generated_entities, generated_items};
+use ground_data::{generated_entities, generated_items, item_max_durability};
 use ground_effects::ClientEffects;
 use ground_particles::{Particle, ParticleWorld};
 use ground_progression::ProgressionState;
@@ -15,7 +15,7 @@ use ground_world::assets::{
 };
 use ground_world::generated_blocks;
 use ground_world::mesh::{PackedVoxelVertex, SectionMesh};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
@@ -64,10 +64,17 @@ pub enum RenderSceneUpdate {
         slot: usize,
         item_id: u32,
         count: u8,
+        damage: u16,
     },
     ChatLine(String),
     TabHint(String),
     TargetBlock(Option<[i32; 3]>),
+    LocalCrackOverlay(Option<([i32; 3], u8)>),
+    RemoteCrackOverlay {
+        breaker_id: i32,
+        crack: Option<([i32; 3], u8)>,
+    },
+    SneakState(bool),
     BlockBreakParticles {
         pos: [i32; 3],
         state_id: u32,
@@ -94,6 +101,10 @@ pub enum ClientWindowAction {
         look_dir: [f64; 3],
         wish_xz: [f64; 2],
         jump: bool,
+        sneak: bool,
+        input_flags: u8,
+        holding_attack: bool,
+        selected_slot: usize,
         survival_physics: bool,
         yaw_deg: f32,
         pitch_deg: f32,
@@ -251,9 +262,17 @@ pub struct RemoteEntityVisual {
     pub entity_type: u32,
     pub feet_pos: Vec3,
     pub yaw_deg: f32,
+    pub sneaking: bool,
 }
 
 pub type RemotePlayerVisual = RemoteEntityVisual;
+
+/// Active `0..=9` block-mining crack stage rendered across all 6 faces of `pos`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockCrackVisual {
+    pub pos: [i32; 3],
+    pub stage: u8,
+}
 
 fn push_oriented_box(
     verts: &mut Vec<EntityVertex>,
@@ -349,16 +368,126 @@ fn push_oriented_box(
     }
 }
 
+/// Emits clean-room progressive `0..=9` fracture bars across all 6 faces of `pos`.
+fn push_block_crack_overlay(
+    verts: &mut Vec<EntityVertex>,
+    indices: &mut Vec<u32>,
+    pos: [i32; 3],
+    stage: u8,
+) {
+    let clamped = stage.min(9);
+    let span = 0.16 + (f32::from(clamped) * 0.088); // 0.16 at stage 0 -> 0.952 at stage 9
+    let half = span * 0.5;
+    let bar = 0.032 + (f32::from(clamped) * 0.004);
+    let eps = 0.003f32;
+    let crack_rgba = [18, 20, 26, 205 + clamped * 4];
+    let origin = Vec3::new(pos[0] as f32, pos[1] as f32, pos[2] as f32);
+
+    // Primary cross + progressive stage ribs on all 6 cube faces
+    let offsets: &[f32] = match clamped {
+        0..=2 => &[0.0],
+        3..=5 => &[-0.18, 0.18],
+        6..=7 => &[-0.26, 0.0, 0.26],
+        _ => &[-0.32, -0.11, 0.11, 0.32],
+    };
+
+    for &off in offsets {
+        let u0 = (0.5 - half).clamp(0.03, 0.97);
+        let u1 = (0.5 + half).clamp(0.03, 0.97);
+        let v0 = (0.5 + off - bar * 0.5).clamp(0.03, 0.97);
+        let v1 = (0.5 + off + bar * 0.5).clamp(0.03, 0.97);
+
+        // Top (+Y) & Bottom (-Y)
+        push_oriented_box(
+            verts,
+            indices,
+            origin,
+            0.0,
+            Vec3::new(u0, 1.0, v0),
+            Vec3::new(u1, 1.0 + eps, v1),
+            crack_rgba,
+        );
+        push_oriented_box(
+            verts,
+            indices,
+            origin,
+            0.0,
+            Vec3::new(v0, 1.0, u0),
+            Vec3::new(v1, 1.0 + eps, u1),
+            crack_rgba,
+        );
+        push_oriented_box(
+            verts,
+            indices,
+            origin,
+            0.0,
+            Vec3::new(u0, -eps, v0),
+            Vec3::new(u1, 0.0, v1),
+            crack_rgba,
+        );
+        // South (+Z) & North (-Z)
+        push_oriented_box(
+            verts,
+            indices,
+            origin,
+            0.0,
+            Vec3::new(u0, v0, 1.0),
+            Vec3::new(u1, v1, 1.0 + eps),
+            crack_rgba,
+        );
+        push_oriented_box(
+            verts,
+            indices,
+            origin,
+            0.0,
+            Vec3::new(v0, u0, 1.0),
+            Vec3::new(v1, u1, 1.0 + eps),
+            crack_rgba,
+        );
+        push_oriented_box(
+            verts,
+            indices,
+            origin,
+            0.0,
+            Vec3::new(u0, v0, -eps),
+            Vec3::new(u1, v1, 0.0),
+            crack_rgba,
+        );
+        // East (+X) & West (-X)
+        push_oriented_box(
+            verts,
+            indices,
+            origin,
+            0.0,
+            Vec3::new(1.0, v0, u0),
+            Vec3::new(1.0 + eps, v1, u1),
+            crack_rgba,
+        );
+        push_oriented_box(
+            verts,
+            indices,
+            origin,
+            0.0,
+            Vec3::new(-eps, v0, u0),
+            Vec3::new(0.0, v1, u1),
+            crack_rgba,
+        );
+    }
+}
+
 /// Builds a batched 3D mesh for all visible remote players, optional `F5` local player,
-/// 8 Overworld mob species, 3D particles & rain streaks, and target-block selection wireframe!
-pub fn build_scene_entities_particles_and_outline_mesh(
+/// 8 Overworld mob species, 3D particles & rain streaks, target-block wireframe, and `0..=9` crack overlays!
+pub fn build_scene_entities_particles_and_outline_mesh_with_cracks(
     entities: &[RemoteEntityVisual],
     local_player: Option<RemoteEntityVisual>,
     particles: &[Particle],
     target_block: Option<[i32; 3]>,
+    cracks: &[BlockCrackVisual],
 ) -> (Vec<EntityVertex>, Vec<u32>) {
-    let mut verts = Vec::with_capacity(entities.len() * 144 + particles.len() * 24 + 432);
-    let mut indices = Vec::with_capacity(entities.len() * 216 + particles.len() * 36 + 648);
+    let mut verts =
+        Vec::with_capacity(entities.len() * 144 + particles.len() * 24 + cracks.len() * 192 + 432);
+    let mut indices =
+        Vec::with_capacity(entities.len() * 216 + particles.len() * 36 + cracks.len() * 288 + 648);
 
     for e in entities.iter().chain(local_player.as_ref()) {
         let yaw_rad = e.yaw_deg.to_radians();
@@ -681,6 +810,8 @@ pub fn build_scene_entities_particles_and_outline_mesh(
                 ];
                 let skin = [226, 178, 146, 255];
                 let trousers = [58, 66, 128, 255];
+                let crouch_drop = if e.sneaking { 0.25 } else { 0.0 };
+                let leg_top = 0.75 - crouch_drop * 0.4;
 
                 push_oriented_box(
                     &mut verts,
@@ -688,7 +819,7 @@ pub fn build_scene_entities_particles_and_outline_mesh(
                     e.feet_pos,
                     yaw_rad,
                     Vec3::new(-0.25, 0.0, -0.125),
-                    Vec3::new(0.0, 0.75, 0.125),
+                    Vec3::new(0.0, leg_top, 0.125),
                     trousers,
                 );
                 push_oriented_box(
@@ -697,7 +828,7 @@ pub fn build_scene_entities_particles_and_outline_mesh(
                     e.feet_pos,
                     yaw_rad,
                     Vec3::new(0.0, 0.0, -0.125),
-                    Vec3::new(0.25, 0.75, 0.125),
+                    Vec3::new(0.25, leg_top, 0.125),
                     trousers,
                 );
                 push_oriented_box(
@@ -705,8 +836,8 @@ pub fn build_scene_entities_particles_and_outline_mesh(
                     &mut indices,
                     e.feet_pos,
                     yaw_rad,
-                    Vec3::new(-0.25, 0.75, -0.125),
-                    Vec3::new(0.25, 1.50, 0.125),
+                    Vec3::new(-0.25, leg_top, -0.125),
+                    Vec3::new(0.25, 1.50 - crouch_drop, 0.125),
                     tunic,
                 );
                 push_oriented_box(
@@ -714,8 +845,8 @@ pub fn build_scene_entities_particles_and_outline_mesh(
                     &mut indices,
                     e.feet_pos,
                     yaw_rad,
-                    Vec3::new(-0.50, 0.75, -0.125),
-                    Vec3::new(-0.25, 1.50, 0.125),
+                    Vec3::new(-0.50, leg_top, -0.125),
+                    Vec3::new(-0.25, 1.50 - crouch_drop, 0.125),
                     tunic,
                 );
                 push_oriented_box(
@@ -723,8 +854,8 @@ pub fn build_scene_entities_particles_and_outline_mesh(
                     &mut indices,
                     e.feet_pos,
                     yaw_rad,
-                    Vec3::new(0.25, 0.75, -0.125),
-                    Vec3::new(0.50, 1.50, 0.125),
+                    Vec3::new(0.25, leg_top, -0.125),
+                    Vec3::new(0.50, 1.50 - crouch_drop, 0.125),
                     tunic,
                 );
                 push_oriented_box(
@@ -732,8 +863,8 @@ pub fn build_scene_entities_particles_and_outline_mesh(
                     &mut indices,
                     e.feet_pos,
                     yaw_rad,
-                    Vec3::new(-0.25, 1.35, -0.25),
-                    Vec3::new(0.25, 1.85, 0.25),
+                    Vec3::new(-0.25, 1.35 - crouch_drop, -0.25),
+                    Vec3::new(0.25, 1.85 - crouch_drop, 0.25),
                     skin,
                 );
             }
@@ -798,7 +929,29 @@ pub fn build_scene_entities_particles_and_outline_mesh(
         );
     }
 
+    // Progressive 0..=9 3D mining crack overlays (local & remote breakers)
+    for c in cracks {
+        push_block_crack_overlay(&mut verts, &mut indices, c.pos, c.stage);
+    }
+
     (verts, indices)
+}
+
+/// Builds a batched 3D mesh for all visible remote players, optional `F5` local player,
+/// 8 Overworld mob species, 3D particles & rain streaks, and target-block selection wireframe!
+pub fn build_scene_entities_particles_and_outline_mesh(
+    entities: &[RemoteEntityVisual],
+    local_player: Option<RemoteEntityVisual>,
+    particles: &[Particle],
+    target_block: Option<[i32; 3]>,
+) -> (Vec<EntityVertex>, Vec<u32>) {
+    build_scene_entities_particles_and_outline_mesh_with_cracks(
+        entities,
+        local_player,
+        particles,
+        target_block,
+        &[],
+    )
 }
 
 /// Builds a batched 3D mesh for entities and optional target-block wireframe.
@@ -948,12 +1101,20 @@ pub fn compute_sky_fog_and_sun(day_time_ticks: i64) -> ([f32; 3], f32) {
 
 /// Resolves zero-allocation `UiSlotDisplay` metadata & clean-room colors for any MC `26.3` item ID!
 pub fn ui_slot_for_item(item_id: u32, count: u8) -> UiSlotDisplay {
+    ui_slot_for_item_damaged(item_id, count, 0)
+}
+
+/// Resolves zero-allocation `UiSlotDisplay` metadata including `damage` and `max_damage` durability bar info!
+pub fn ui_slot_for_item_damaged(item_id: u32, count: u8, damage: u16) -> UiSlotDisplay {
     if item_id == 0 || count == 0 {
         return UiSlotDisplay::default();
     }
+    let max_damage = item_max_durability(item_id).unwrap_or(0);
     let Some(def) = generated_items::by_id(item_id) else {
         return UiSlotDisplay {
             count,
+            damage,
+            max_damage,
             label: "item",
             top_color: [180, 180, 190, 255],
             side_color: [140, 140, 150, 255],
@@ -967,6 +1128,8 @@ pub fn ui_slot_for_item(item_id: u32, count: u8) -> UiSlotDisplay {
     {
         return UiSlotDisplay {
             count,
+            damage,
+            max_damage,
             label: short,
             top_color: procedural_block_color(st, true),
             side_color: procedural_block_color(st, false),
@@ -991,6 +1154,8 @@ pub fn ui_slot_for_item(item_id: u32, count: u8) -> UiSlotDisplay {
     };
     UiSlotDisplay {
         count,
+        damage,
+        max_damage,
         label: short,
         top_color,
         side_color,
@@ -1058,6 +1223,8 @@ pub struct VoxelRenderer {
     progression: ProgressionState,
     client_effects: ClientEffects,
     target_block: Option<[i32; 3]>,
+    local_crack: Option<BlockCrackVisual>,
+    remote_cracks: HashMap<i32, BlockCrackVisual>,
     entity_vbo: Option<wgpu::Buffer>,
     entity_ibo: Option<wgpu::Buffer>,
     entity_index_count: u32,
@@ -1076,6 +1243,7 @@ impl VoxelRenderer {
         initial_health: (f32, i32),
         initial_day_time: i64,
         initial_inventory: &[(u32, u8); 40],
+        initial_inventory_damage: &[u16; 40],
         initial_xp: (f32, i32, i32),
         initial_survival: bool,
         initial_chunk_count: usize,
@@ -1429,7 +1597,7 @@ impl VoxelRenderer {
         let (tops, sides) = hotbar_icon_colors();
         let mut inv_slots = [UiSlotDisplay::default(); 36];
         for (idx, &(iid, cnt)) in initial_inventory.iter().take(36).enumerate() {
-            inv_slots[idx] = ui_slot_for_item(iid, cnt);
+            inv_slots[idx] = ui_slot_for_item_damaged(iid, cnt, initial_inventory_damage[idx]);
         }
         let mut progression = ProgressionState {
             armor_items: [0; 4],
@@ -1457,6 +1625,7 @@ impl VoxelRenderer {
             day_time_ticks: initial_day_time,
             hand_swing: 0.0,
             survival_physics: initial_survival,
+            sneaking: false,
             paused: false,
             inventory_open: false,
             chat_open: false,
@@ -1500,6 +1669,8 @@ impl VoxelRenderer {
             progression,
             client_effects: ClientEffects::new(),
             target_block: None,
+            local_crack: None,
+            remote_cracks: HashMap::new(),
             entity_vbo: None,
             entity_ibo: None,
             entity_index_count: 0,
@@ -1562,6 +1733,27 @@ impl VoxelRenderer {
     pub fn set_target_block(&mut self, block: Option<[i32; 3]>) {
         if self.target_block != block {
             self.target_block = block;
+            self.rebuild_entity_and_outline_buffers();
+        }
+    }
+
+    pub fn set_local_crack(&mut self, crack: Option<([i32; 3], u8)>) {
+        let next = crack.map(|(pos, stage)| BlockCrackVisual { pos, stage });
+        if self.local_crack != next {
+            self.local_crack = next;
+            self.rebuild_entity_and_outline_buffers();
+        }
+    }
+
+    pub fn set_remote_crack(&mut self, breaker_id: i32, crack: Option<([i32; 3], u8)>) {
+        let changed = match crack {
+            Some((pos, stage)) => {
+                let next = BlockCrackVisual { pos, stage };
+                self.remote_cracks.insert(breaker_id, next) != Some(next)
+            }
+            None => self.remote_cracks.remove(&breaker_id).is_some(),
+        };
+        if changed {
             self.rebuild_entity_and_outline_buffers();
         }
     }
@@ -1629,11 +1821,17 @@ impl VoxelRenderer {
     }
 
     fn rebuild_entity_and_outline_buffers(&mut self) {
-        let (verts, indices) = build_scene_entities_particles_and_outline_mesh(
+        let mut active_cracks = Vec::with_capacity(self.remote_cracks.len() + 1);
+        if let Some(lc) = self.local_crack {
+            active_cracks.push(lc);
+        }
+        active_cracks.extend(self.remote_cracks.values().copied());
+        let (verts, indices) = build_scene_entities_particles_and_outline_mesh_with_cracks(
             &self.entities_cache,
             self.local_player_model,
             self.particle_world.particles(),
             self.target_block,
+            &active_cracks,
         );
         self.entity_index_count = indices.len() as u32;
         if indices.is_empty() {
@@ -1894,6 +2092,7 @@ pub struct WindowLaunchConfig {
     pub initial_health: (f32, i32),
     pub initial_day_time: i64,
     pub initial_inventory: [(u32, u8); 40],
+    pub initial_inventory_damage: [u16; 40],
     pub initial_xp: (f32, i32, i32),
     pub initial_survival: bool,
     pub initial_chunks: usize,
@@ -1908,6 +2107,7 @@ struct VoxelApp {
     window: Option<Arc<Window>>,
     renderer: Option<VoxelRenderer>,
     pressed_keys: HashSet<KeyCode>,
+    lmb_held: bool,
     paused: bool,
     inventory_open: bool,
     chat_open: bool,
@@ -1968,6 +2168,7 @@ impl ApplicationHandler for VoxelApp {
                     cfg.initial_health,
                     cfg.initial_day_time,
                     &cfg.initial_inventory,
+                    &cfg.initial_inventory_damage,
                     cfg.initial_xp,
                     cfg.initial_survival,
                     cfg.initial_chunks,
@@ -2057,11 +2258,13 @@ impl ApplicationHandler for VoxelApp {
                     }
                 }
             }
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button,
-                ..
-            } => {
+            WindowEvent::MouseInput { state, button, .. } => {
+                if state == ElementState::Released {
+                    if button == MouseButton::Left {
+                        self.lmb_held = false;
+                    }
+                    return;
+                }
                 if self.chat_open || self.inventory_open {
                     return;
                 }
@@ -2088,6 +2291,7 @@ impl ApplicationHandler for VoxelApp {
                     let dir = [f64::from(fwd.x), f64::from(fwd.y), f64::from(fwd.z)];
                     match button {
                         MouseButton::Left => {
+                            self.lmb_held = true;
                             let _ =
                                 bridge
                                     .action_tx
@@ -2402,16 +2606,35 @@ impl ApplicationHandler for VoxelApp {
                                 slot,
                                 item_id,
                                 count,
+                                damage,
                             } => {
                                 if let Some(r) = &mut self.renderer {
                                     if slot < r.hud_mut().inventory_slots.len() {
                                         r.hud_mut().inventory_slots[slot] =
-                                            ui_slot_for_item(item_id, count);
+                                            ui_slot_for_item_damaged(item_id, count, damage);
                                         hud_dirty = true;
                                     } else if (36..40).contains(&slot) {
                                         r.update_armor_slot(slot - 36, item_id, count);
                                         hud_dirty = true;
                                     }
+                                }
+                            }
+                            RenderSceneUpdate::LocalCrackOverlay(crack) => {
+                                if let Some(r) = &mut self.renderer {
+                                    r.set_local_crack(crack);
+                                }
+                            }
+                            RenderSceneUpdate::RemoteCrackOverlay { breaker_id, crack } => {
+                                if let Some(r) = &mut self.renderer {
+                                    r.set_remote_crack(breaker_id, crack);
+                                }
+                            }
+                            RenderSceneUpdate::SneakState(sneaking) => {
+                                if let Some(r) = &mut self.renderer
+                                    && r.hud_mut().sneaking != sneaking
+                                {
+                                    r.hud_mut().sneaking = sneaking;
+                                    hud_dirty = true;
                                 }
                             }
                             RenderSceneUpdate::ChatLine(line) => {
@@ -2504,20 +2727,27 @@ impl ApplicationHandler for VoxelApp {
                             (self.camera.pitch_rad - turn_speed * dt).max(-1.54);
                     }
 
-                    let sprint = self.pressed_keys.contains(&KeyCode::ControlLeft);
+                    let sneak =
+                        self.survival_physics && self.pressed_keys.contains(&KeyCode::ShiftLeft);
+                    let sprint = !sneak && self.pressed_keys.contains(&KeyCode::ControlLeft);
                     let fwd_xz = self.camera.forward_xz();
                     let right_xz = self.camera.right_xz();
                     let mut move_xz = Vec3::ZERO;
-                    if self.pressed_keys.contains(&KeyCode::KeyW) {
+                    let key_w = self.pressed_keys.contains(&KeyCode::KeyW);
+                    let key_s = self.pressed_keys.contains(&KeyCode::KeyS);
+                    let key_a = self.pressed_keys.contains(&KeyCode::KeyA);
+                    let key_d = self.pressed_keys.contains(&KeyCode::KeyD);
+                    let key_jump = self.pressed_keys.contains(&KeyCode::Space);
+                    if key_w {
                         move_xz += fwd_xz;
                     }
-                    if self.pressed_keys.contains(&KeyCode::KeyS) {
+                    if key_s {
                         move_xz -= fwd_xz;
                     }
-                    if self.pressed_keys.contains(&KeyCode::KeyD) {
+                    if key_d {
                         move_xz += right_xz;
                     }
-                    if self.pressed_keys.contains(&KeyCode::KeyA) {
+                    if key_a {
                         move_xz -= right_xz;
                     }
                     if move_xz.length_squared() > 0.001 {
@@ -2527,19 +2757,19 @@ impl ApplicationHandler for VoxelApp {
                     if !self.survival_physics {
                         let fly_speed = if sprint { 28.0 } else { 12.0 };
                         let fwd_3d = self.camera.forward();
-                        if self.pressed_keys.contains(&KeyCode::KeyW) {
+                        if key_w {
                             self.camera.position += fwd_3d * fly_speed * dt;
                         }
-                        if self.pressed_keys.contains(&KeyCode::KeyS) {
+                        if key_s {
                             self.camera.position -= fwd_3d * fly_speed * dt;
                         }
-                        if self.pressed_keys.contains(&KeyCode::KeyD) {
+                        if key_d {
                             self.camera.position += right_xz * fly_speed * dt;
                         }
-                        if self.pressed_keys.contains(&KeyCode::KeyA) {
+                        if key_a {
                             self.camera.position -= right_xz * fly_speed * dt;
                         }
-                        if self.pressed_keys.contains(&KeyCode::Space) {
+                        if key_jump {
                             self.camera.position.y += fly_speed * dt;
                         }
                         if self.pressed_keys.contains(&KeyCode::ShiftLeft) {
@@ -2547,13 +2777,38 @@ impl ApplicationHandler for VoxelApp {
                         }
                     }
 
+                    if self.lmb_held && self.swing_timer <= 0.05 {
+                        self.swing_timer = 1.0;
+                    }
+
                     if let Some(bridge) = &self.bridge {
-                        let spd_mult = self
-                            .renderer
-                            .as_ref()
-                            .map_or(1.0, VoxelRenderer::speed_multiplier);
+                        let (spd_mult, sel_slot) = self.renderer.as_ref().map_or((1.0, 0), |r| {
+                            (r.speed_multiplier(), r.hud_model.selected_slot)
+                        });
                         let walk_spd = (if sprint { 5.612 } else { 4.317 }) * f64::from(spd_mult);
                         let fwd = self.camera.forward();
+                        let mut input_flags = 0u8;
+                        if key_w {
+                            input_flags |= 0x01;
+                        }
+                        if key_s {
+                            input_flags |= 0x02;
+                        }
+                        if key_a {
+                            input_flags |= 0x04;
+                        }
+                        if key_d {
+                            input_flags |= 0x08;
+                        }
+                        if key_jump {
+                            input_flags |= 0x10;
+                        }
+                        if sneak {
+                            input_flags |= 0x20;
+                        }
+                        if sprint && key_w {
+                            input_flags |= 0x40;
+                        }
                         let _ = bridge.action_tx.send(ClientWindowAction::TickCamera {
                             eye_pos: [
                                 f64::from(self.camera.position.x),
@@ -2565,13 +2820,19 @@ impl ApplicationHandler for VoxelApp {
                                 f64::from(move_xz.x) * walk_spd,
                                 f64::from(move_xz.z) * walk_spd,
                             ],
-                            jump: self.pressed_keys.contains(&KeyCode::Space),
+                            jump: key_jump,
+                            sneak,
+                            input_flags,
+                            holding_attack: self.lmb_held,
+                            selected_slot: sel_slot,
                             survival_physics: self.survival_physics,
                             yaw_deg: self.camera.yaw_rad.to_degrees(),
                             pitch_deg: self.camera.pitch_rad.to_degrees(),
                             dt: f64::from(dt),
                         });
                     }
+                } else if self.lmb_held {
+                    self.lmb_held = false;
                 }
 
                 self.fps_frames += 1;
@@ -2610,12 +2871,15 @@ impl ApplicationHandler for VoxelApp {
                     r.step_particles(dt, self.camera.position);
                     let mut render_cam = self.camera.clone();
                     if self.third_person {
-                        let feet = self.camera.position - Vec3::new(0.0, 1.62, 0.0);
+                        let is_sneaking = r.hud_model.sneaking;
+                        let eye_off = if is_sneaking { 1.27 } else { 1.62 };
+                        let feet = self.camera.position - Vec3::new(0.0, eye_off, 0.0);
                         r.set_local_player_model(Some(RemoteEntityVisual {
                             entity_id: -1,
                             entity_type: generated_entities::id::PLAYER,
                             feet_pos: feet,
                             yaw_deg: 90.0 - self.camera.yaw_rad.to_degrees(),
+                            sneaking: is_sneaking,
                         }));
                         render_cam.position = self.camera.position - self.camera.forward() * 3.8
                             + Vec3::new(0.0, 0.35, 0.0);
@@ -2653,6 +2917,7 @@ pub fn run_voxel_window(launch: WindowLaunchConfig) -> Result<()> {
         window: None,
         renderer: None,
         pressed_keys: HashSet::new(),
+        lmb_held: false,
         paused: false,
         inventory_open: false,
         chat_open: false,
@@ -2705,29 +2970,61 @@ mod tests {
                     entity_type: generated_entities::id::PIG,
                     feet_pos: Vec3::ZERO,
                     yaw_deg: 0.0,
+                    sneaking: false,
                 },
                 RemoteEntityVisual {
                     entity_id: 2,
                     entity_type: generated_entities::id::ZOMBIE,
                     feet_pos: Vec3::new(2.0, 0.0, 0.0),
                     yaw_deg: 90.0,
+                    sneaking: false,
                 },
                 RemoteEntityVisual {
                     entity_id: 3,
                     entity_type: generated_entities::id::CREEPER,
                     feet_pos: Vec3::new(4.0, 0.0, 0.0),
                     yaw_deg: 180.0,
+                    sneaking: false,
                 },
                 RemoteEntityVisual {
                     entity_id: 4,
                     entity_type: generated_entities::id::SPIDER,
                     feet_pos: Vec3::new(6.0, 0.0, 0.0),
                     yaw_deg: 270.0,
+                    sneaking: false,
                 },
             ],
             Some([4, -59, 4]),
         );
         assert!(verts.len() > 400);
         assert!(idx.len() > 600);
+
+        let (_, crack0) = build_scene_entities_particles_and_outline_mesh_with_cracks(
+            &[],
+            Some(RemoteEntityVisual {
+                entity_id: 99,
+                entity_type: generated_entities::id::PLAYER,
+                feet_pos: Vec3::ZERO,
+                yaw_deg: 0.0,
+                sneaking: true,
+            }),
+            &[],
+            None,
+            &[BlockCrackVisual {
+                pos: [4, -59, 4],
+                stage: 0,
+            }],
+        );
+        let (_, crack9) = build_scene_entities_particles_and_outline_mesh_with_cracks(
+            &[],
+            None,
+            &[],
+            None,
+            &[BlockCrackVisual {
+                pos: [4, -59, 4],
+                stage: 9,
+            }],
+        );
+        assert!(crack9.len() > crack0.len() * 2);
     }
 }

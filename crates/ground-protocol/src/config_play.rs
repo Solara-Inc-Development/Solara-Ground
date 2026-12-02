@@ -399,6 +399,76 @@ pub fn encode_set_carried_item(slot: u16) -> Vec<u8> {
     w.into_inner()
 }
 
+/// Official `minecraft:max_damage` and `minecraft:damage` protocol IDs in `Registries.DATA_COMPONENT_TYPE`.
+pub const DATA_COMPONENT_MAX_DAMAGE_ID: i32 = 2;
+pub const DATA_COMPONENT_DAMAGE_ID: i32 = 3;
+
+/// Bitfield flags for MC `26.3` `ServerboundPlayerInputPacket` (`c2s::PLAYER_INPUT = 0x2B`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PlayerInputFlags {
+    pub raw: u8,
+}
+
+impl PlayerInputFlags {
+    pub const FORWARD: u8 = 0x01;
+    pub const BACKWARD: u8 = 0x02;
+    pub const LEFT: u8 = 0x04;
+    pub const RIGHT: u8 = 0x08;
+    pub const JUMP: u8 = 0x10;
+    pub const SHIFT: u8 = 0x20;
+    pub const SPRINT: u8 = 0x40;
+
+    #[inline]
+    pub const fn from_movement(
+        forward: bool,
+        backward: bool,
+        left: bool,
+        right: bool,
+        jump: bool,
+        sneak: bool,
+        sprint: bool,
+    ) -> Self {
+        let mut raw = 0u8;
+        if forward {
+            raw |= Self::FORWARD;
+        }
+        if backward {
+            raw |= Self::BACKWARD;
+        }
+        if left {
+            raw |= Self::LEFT;
+        }
+        if right {
+            raw |= Self::RIGHT;
+        }
+        if jump {
+            raw |= Self::JUMP;
+        }
+        if sneak {
+            raw |= Self::SHIFT;
+        }
+        if sprint && !sneak {
+            raw |= Self::SPRINT;
+        }
+        Self { raw }
+    }
+
+    #[inline]
+    pub const fn sneaking(self) -> bool {
+        (self.raw & Self::SHIFT) != 0
+    }
+
+    #[inline]
+    pub const fn sprinting(self) -> bool {
+        (self.raw & Self::SPRINT) != 0
+    }
+}
+
+/// Encodes `ServerboundPlayerInputPacket` (`c2s::PLAYER_INPUT = 0x2B`, single `u8` bitfield).
+pub fn encode_player_input(flags: PlayerInputFlags) -> Vec<u8> {
+    vec![flags.raw]
+}
+
 /// Encodes `ServerboundPlayerActionPacket` (`START_DESTROY_BLOCK = 0`).
 pub fn encode_start_destroy_block(
     block_pos: (i32, i32, i32),
@@ -407,6 +477,20 @@ pub fn encode_start_destroy_block(
 ) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(16);
     w.write_varint(0); // START_DESTROY_BLOCK
+    w.write_block_pos(block_pos.0, block_pos.1, block_pos.2);
+    w.write_u8(face_direction);
+    w.write_varint(sequence);
+    w.into_inner()
+}
+
+/// Encodes `ServerboundPlayerActionPacket` (`ABORT_DESTROY_BLOCK = 1`, cancels active mining).
+pub fn encode_abort_destroy_block(
+    block_pos: (i32, i32, i32),
+    face_direction: u8,
+    sequence: i32,
+) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(16);
+    w.write_varint(1); // ABORT_DESTROY_BLOCK
     w.write_block_pos(block_pos.0, block_pos.1, block_pos.2);
     w.write_u8(face_direction);
     w.write_varint(sequence);
@@ -555,6 +639,17 @@ pub enum PlayServerEvent {
         slot: usize,
         item_id: u32,
         count: u8,
+        damage: u16,
+    },
+    BlockDestruction {
+        breaker_id: i32,
+        pos: (i32, i32, i32),
+        progress: u8,
+    },
+    EntityPoseFlags {
+        entity_id: i32,
+        sneaking: bool,
+        sprinting: bool,
     },
     TakeItemEntity {
         item_entity_id: i32,
@@ -734,20 +829,37 @@ pub async fn read_next_play_event(conn: &mut ClientConnection) -> ProtocolResult
                     day_time,
                 });
             }
+            s2c::BLOCK_DESTRUCTION => {
+                let mut r = PacketReader::new(&payload);
+                let breaker_id = r.read_varint()?;
+                let pos = r.read_block_pos()?;
+                let progress = r.read_u8()?;
+                return Ok(PlayServerEvent::BlockDestruction {
+                    breaker_id,
+                    pos,
+                    progress,
+                });
+            }
+            s2c::SET_ENTITY_DATA => {
+                let mut r = PacketReader::new(&payload);
+                let entity_id = r.read_varint()?;
+                if let Some((sneaking, sprinting)) = decode_entity_pose_and_flags_partial(&mut r) {
+                    return Ok(PlayServerEvent::EntityPoseFlags {
+                        entity_id,
+                        sneaking,
+                        sprinting,
+                    });
+                }
+                return Ok(PlayServerEvent::Other(pkt_id));
+            }
             s2c::SET_PLAYER_INVENTORY => {
                 let mut r = PacketReader::new(&payload);
-                let slot = r.read_varint()?.max(0) as usize;
-                let raw_cnt = r.read_varint()?;
-                let (item_id, count) = if raw_cnt <= 0 {
-                    (0, 0)
-                } else {
-                    let id = r.read_varint()?.max(0) as u32;
-                    (id, raw_cnt.min(99) as u8)
-                };
+                let (slot, item_id, count, damage) = decode_set_player_inventory_slot(&mut r)?;
                 return Ok(PlayServerEvent::SetPlayerInventory {
                     slot,
                     item_id,
                     count,
+                    damage,
                 });
             }
             s2c::TAKE_ITEM_ENTITY => {
@@ -829,6 +941,88 @@ pub async fn read_next_play_event(conn: &mut ClientConnection) -> ProtocolResult
     }
 }
 
+/// Decodes `(slot, item_id, count, damage)` from MC `26.3` `ClientboundSetPlayerInventoryPacket` (`0x6E`).
+pub fn decode_set_player_inventory_slot(
+    r: &mut PacketReader<'_>,
+) -> ProtocolResult<(usize, u32, u8, u16)> {
+    let slot = r.read_varint()?.max(0) as usize;
+    let raw_cnt = r.read_varint()?;
+    if raw_cnt <= 0 {
+        return Ok((slot, 0, 0, 0));
+    }
+    let id = r.read_varint()?.max(0) as u32;
+    let count = raw_cnt.min(99) as u8;
+    let mut damage = 0u16;
+    if r.remaining() > 0 {
+        let added = r.read_varint()?.max(0) as usize;
+        let _removed = r.read_varint()?;
+        for _ in 0..added.min(32) {
+            if r.remaining() == 0 {
+                break;
+            }
+            let comp_id = r.read_varint()?;
+            match comp_id {
+                DATA_COMPONENT_DAMAGE_ID => {
+                    damage = r.read_varint()?.clamp(0, 65535) as u16;
+                }
+                1 | DATA_COMPONENT_MAX_DAMAGE_ID | 19 => {
+                    // max_stack_size / max_damage / repair_cost (single VarInt)
+                    let _ = r.read_varint()?;
+                }
+                4 => {
+                    // minecraft:unbreakable (empty unit codec in 26.3)
+                }
+                _ => break,
+            }
+        }
+    }
+    Ok((slot, id, count, damage))
+}
+
+/// Safely extracts `(sneaking, sprinting)` from MC `26.3` `ClientboundSetEntityDataPacket` (`0x65`)
+/// (`DATA_SHARED_FLAGS_ID = 0` with `BYTE = 0` and/or `DATA_POSE = 6` with `POSE = 20`).
+pub fn decode_entity_pose_and_flags_partial(r: &mut PacketReader<'_>) -> Option<(bool, bool)> {
+    let mut saw_pose_or_flags = false;
+    let mut sneaking = false;
+    let mut sprinting = false;
+    while r.remaining() > 0 {
+        let index = r.read_u8().ok()?;
+        if index == 0xFF {
+            break;
+        }
+        let serializer_id = r.read_varint().ok()?;
+        match serializer_id {
+            0 => {
+                // BYTE
+                let b = r.read_u8().ok()?;
+                if index == 0 {
+                    sneaking |= (b & 0x02) != 0;
+                    sprinting |= (b & 0x08) != 0;
+                    saw_pose_or_flags = true;
+                }
+            }
+            1 | 14 | 20 => {
+                // INT (1), BLOCK_STATE (14), POSE (20) -> VarInt
+                let v = r.read_varint().ok()?;
+                if index == 6 && serializer_id == 20 {
+                    if v == 5 {
+                        sneaking = true;
+                    }
+                    saw_pose_or_flags = true;
+                }
+            }
+            3 => {
+                let _ = r.read_f32().ok()?;
+            }
+            8 => {
+                let _ = r.read_bool().ok()?;
+            }
+            _ => break,
+        }
+    }
+    saw_pose_or_flags.then_some((sneaking, sprinting))
+}
+
 /// Snapshot of initial `Play` state data received upon joining a server
 /// (`Login` + initial chunks + tab-list players + already-online visible entities + spawn position).
 #[derive(Debug)]
@@ -841,6 +1035,7 @@ pub struct InitialPlayBootstrap {
     pub initial_health: (f32, i32),
     pub initial_day_time: i64,
     pub initial_inventory: [(u32, u8); 40],
+    pub initial_inventory_damage: [u16; 40],
     pub initial_xp: (f32, i32, i32),
 }
 
@@ -858,6 +1053,7 @@ pub async fn bootstrap_play_session(
     let mut initial_health = (20.0f32, 20i32);
     let mut initial_day_time = 1000i64;
     let mut initial_inventory = [(0u32, 0u8); 40];
+    let mut initial_inventory_damage = [0u16; 40];
     let mut initial_xp = (0.0f32, 0i32, 0i32);
 
     loop {
@@ -918,14 +1114,10 @@ pub async fn bootstrap_play_session(
             }
             s2c::SET_PLAYER_INVENTORY => {
                 let mut r = PacketReader::new(&payload);
-                let slot = r.read_varint()?.max(0) as usize;
-                let raw_cnt = r.read_varint()?;
+                let (slot, iid, cnt, dmg) = decode_set_player_inventory_slot(&mut r)?;
                 if slot < initial_inventory.len() {
-                    initial_inventory[slot] = if raw_cnt <= 0 {
-                        (0, 0)
-                    } else {
-                        (r.read_varint()?.max(0) as u32, raw_cnt.min(99) as u8)
-                    };
+                    initial_inventory[slot] = (iid, cnt);
+                    initial_inventory_damage[slot] = dmg;
                 }
             }
             s2c::CHUNK_BATCH_FINISHED => {
@@ -952,10 +1144,49 @@ pub async fn bootstrap_play_session(
                     initial_health,
                     initial_day_time,
                     initial_inventory,
+                    initial_inventory_damage,
                     initial_xp,
                 });
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn player_input_abort_destroy_and_damaged_inventory_slot_roundtrip() {
+        let flags = PlayerInputFlags::from_movement(true, false, false, false, false, true, true);
+        assert!(flags.sneaking());
+        assert!(!flags.sprinting()); // sneaking suppresses sprint bit!
+        assert_eq!(
+            encode_player_input(flags),
+            vec![PlayerInputFlags::FORWARD | PlayerInputFlags::SHIFT]
+        );
+
+        let abort = encode_abort_destroy_block((3, -60, 4), 1, 9);
+        let mut ar = PacketReader::new(&abort);
+        assert_eq!(ar.read_varint().unwrap(), 1); // ABORT_DESTROY_BLOCK
+        assert_eq!(ar.read_block_pos().unwrap(), (3, -60, 4));
+        assert_eq!(ar.read_u8().unwrap(), 1);
+        assert_eq!(ar.read_varint().unwrap(), 9);
+
+        // Damaged item slot with minecraft:damage = 3
+        let mut w = PacketWriter::new();
+        w.write_varint(0); // slot 0
+        w.write_varint(1); // count 1
+        w.write_varint(850); // item_id
+        w.write_varint(1); // added = 1
+        w.write_varint(0); // removed = 0
+        w.write_varint(DATA_COMPONENT_DAMAGE_ID);
+        w.write_varint(24);
+        let mut sr = PacketReader::new(w.as_slice());
+        assert_eq!(
+            decode_set_player_inventory_slot(&mut sr).unwrap(),
+            (0, 850, 1, 24)
+        );
     }
 }
