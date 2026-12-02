@@ -464,6 +464,45 @@ impl PlayerInputFlags {
     }
 }
 
+/// Encodes `ServerboundContainerClosePacket` (`c2s::CONTAINER_CLOSE = 0x13`).
+pub fn encode_container_close(container_id: i32) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(5);
+    w.write_varint(container_id);
+    w.into_inner()
+}
+
+fn write_hashed_stack(w: &mut PacketWriter, item_id: u32, count: u8) {
+    if item_id == 0 || count == 0 {
+        w.write_bool(false);
+    } else {
+        w.write_bool(true);
+        w.write_varint(item_id as i32);
+        w.write_varint(i32::from(count));
+        w.write_varint(0); // addedComponents len
+        w.write_varint(0); // removedComponents len
+    }
+}
+
+/// Encodes MC `26.3` `ServerboundContainerClickPacket` (`c2s::CONTAINER_CLICK = 0x12`).
+pub fn encode_container_click(
+    container_id: i32,
+    state_id: i32,
+    slot_num: i16,
+    button_num: i8,
+    mode: i32,
+    carried: (u32, u8),
+) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(28);
+    w.write_varint(container_id);
+    w.write_varint(state_id);
+    w.write_i16(slot_num);
+    w.write_i8(button_num);
+    w.write_varint(mode);
+    w.write_varint(0); // changedSlots map len = 0
+    write_hashed_stack(&mut w, carried.0, carried.1);
+    w.into_inner()
+}
+
 /// Encodes `ServerboundPlayerInputPacket` (`c2s::PLAYER_INPUT = 0x2B`, single `u8` bitfield).
 pub fn encode_player_input(flags: PlayerInputFlags) -> Vec<u8> {
     vec![flags.raw]
@@ -641,6 +680,29 @@ pub enum PlayServerEvent {
         count: u8,
         damage: u16,
     },
+    OpenScreen {
+        container_id: i32,
+        menu_type: i32,
+        title: String,
+    },
+    ContainerSetContent {
+        container_id: i32,
+        state_id: i32,
+        items: Vec<(u32, u8, u16)>,
+        carried: (u32, u8, u16),
+    },
+    ContainerSetSlot {
+        container_id: i32,
+        state_id: i32,
+        slot: i16,
+        item: (u32, u8, u16),
+    },
+    ContainerSetData {
+        container_id: i32,
+        id: i16,
+        value: i16,
+    },
+    ContainerClose(i32),
     BlockDestruction {
         breaker_id: i32,
         pos: (i32, i32, i32),
@@ -829,6 +891,66 @@ pub async fn read_next_play_event(conn: &mut ClientConnection) -> ProtocolResult
                     day_time,
                 });
             }
+            s2c::OPEN_SCREEN => {
+                let mut r = PacketReader::new(&payload);
+                let container_id = r.read_varint()?;
+                let menu_type = r.read_varint()?;
+                let tag = read_network_nbt(&mut r)?;
+                let title = match tag {
+                    crate::nbt::NbtTag::String(s) => s,
+                    _ => "Container".to_owned(),
+                };
+                return Ok(PlayServerEvent::OpenScreen {
+                    container_id,
+                    menu_type,
+                    title,
+                });
+            }
+            s2c::CONTAINER_SET_CONTENT => {
+                let mut r = PacketReader::new(&payload);
+                let container_id = r.read_varint()?;
+                let state_id = r.read_varint()?;
+                let count = r.read_usize_bounded(256)?;
+                let mut items = Vec::with_capacity(count);
+                for _ in 0..count {
+                    items.push(read_optional_item_stack(&mut r)?);
+                }
+                let carried = read_optional_item_stack(&mut r)?;
+                return Ok(PlayServerEvent::ContainerSetContent {
+                    container_id,
+                    state_id,
+                    items,
+                    carried,
+                });
+            }
+            s2c::CONTAINER_SET_SLOT => {
+                let mut r = PacketReader::new(&payload);
+                let container_id = r.read_varint()?;
+                let state_id = r.read_varint()?;
+                let slot = r.read_i16()?;
+                let item = read_optional_item_stack(&mut r)?;
+                return Ok(PlayServerEvent::ContainerSetSlot {
+                    container_id,
+                    state_id,
+                    slot,
+                    item,
+                });
+            }
+            s2c::CONTAINER_SET_DATA => {
+                let mut r = PacketReader::new(&payload);
+                let container_id = r.read_varint()?;
+                let id = r.read_i16()?;
+                let value = r.read_i16()?;
+                return Ok(PlayServerEvent::ContainerSetData {
+                    container_id,
+                    id,
+                    value,
+                });
+            }
+            s2c::CONTAINER_CLOSE => {
+                let mut r = PacketReader::new(&payload);
+                return Ok(PlayServerEvent::ContainerClose(r.read_varint()?));
+            }
             s2c::BLOCK_DESTRUCTION => {
                 let mut r = PacketReader::new(&payload);
                 let breaker_id = r.read_varint()?;
@@ -941,14 +1063,11 @@ pub async fn read_next_play_event(conn: &mut ClientConnection) -> ProtocolResult
     }
 }
 
-/// Decodes `(slot, item_id, count, damage)` from MC `26.3` `ClientboundSetPlayerInventoryPacket` (`0x6E`).
-pub fn decode_set_player_inventory_slot(
-    r: &mut PacketReader<'_>,
-) -> ProtocolResult<(usize, u32, u8, u16)> {
-    let slot = r.read_varint()?.max(0) as usize;
+/// Decodes MC `26.3` `ItemStack.OPTIONAL_STREAM_CODEC` into `(item_id, count, damage)`.
+pub fn read_optional_item_stack(r: &mut PacketReader<'_>) -> ProtocolResult<(u32, u8, u16)> {
     let raw_cnt = r.read_varint()?;
     if raw_cnt <= 0 {
-        return Ok((slot, 0, 0, 0));
+        return Ok((0, 0, 0));
     }
     let id = r.read_varint()?.max(0) as u32;
     let count = raw_cnt.min(99) as u8;
@@ -966,16 +1085,22 @@ pub fn decode_set_player_inventory_slot(
                     damage = r.read_varint()?.clamp(0, 65535) as u16;
                 }
                 1 | DATA_COMPONENT_MAX_DAMAGE_ID | 19 => {
-                    // max_stack_size / max_damage / repair_cost (single VarInt)
                     let _ = r.read_varint()?;
                 }
-                4 => {
-                    // minecraft:unbreakable (empty unit codec in 26.3)
-                }
+                4 => {}
                 _ => break,
             }
         }
     }
+    Ok((id, count, damage))
+}
+
+/// Decodes `(slot, item_id, count, damage)` from MC `26.3` `ClientboundSetPlayerInventoryPacket` (`0x6E`).
+pub fn decode_set_player_inventory_slot(
+    r: &mut PacketReader<'_>,
+) -> ProtocolResult<(usize, u32, u8, u16)> {
+    let slot = r.read_varint()?.max(0) as usize;
+    let (id, count, damage) = read_optional_item_stack(r)?;
     Ok((slot, id, count, damage))
 }
 
@@ -1188,5 +1313,17 @@ mod tests {
             decode_set_player_inventory_slot(&mut sr).unwrap(),
             (0, 850, 1, 24)
         );
+
+        let click_bytes = encode_container_click(2, 5, 1, 0, 0, (105, 4));
+        let mut ckr = PacketReader::new(&click_bytes);
+        assert_eq!(ckr.read_varint().unwrap(), 2);
+        assert_eq!(ckr.read_varint().unwrap(), 5);
+        assert_eq!(ckr.read_i16().unwrap(), 1);
+        assert_eq!(ckr.read_i8().unwrap(), 0);
+        assert_eq!(ckr.read_varint().unwrap(), 0);
+        assert_eq!(ckr.read_varint().unwrap(), 0);
+        assert!(ckr.read_bool().unwrap());
+        assert_eq!(ckr.read_varint().unwrap(), 105);
+        assert_eq!(ckr.read_varint().unwrap(), 4);
     }
 }

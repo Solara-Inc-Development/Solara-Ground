@@ -92,6 +92,7 @@ fn cross_crate_client_data_ui_audio_particles_and_greedy_mesher_integration() {
         ..Default::default()
     };
     hud.inventory_slots[0] = UiSlotDisplay {
+        item_id: generated_items::id::IRON_PICKAXE,
         count: 1,
         damage: 12,
         max_damage: 250,

@@ -16,12 +16,245 @@ pub static QUICK_CRAFT_RECIPES: &[(&str, &str)] = &[
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UiSlotDisplay {
+    pub item_id: u32,
     pub count: u8,
     pub damage: u16,
     pub max_damage: u16,
     pub label: &'static str,
     pub top_color: [u8; 4],
     pub side_color: [u8; 4],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ContainerMenuKind {
+    #[default]
+    Player,
+    Crafting,
+    Chest,
+    DoubleChest,
+    Furnace,
+    Smoker,
+    BlastFurnace,
+}
+
+impl ContainerMenuKind {
+    pub const fn from_protocol_id(id: i32) -> Option<Self> {
+        match id {
+            2 => Some(Self::Chest),
+            5 => Some(Self::DoubleChest),
+            10 => Some(Self::BlastFurnace),
+            12 => Some(Self::Crafting),
+            14 => Some(Self::Furnace),
+            22 => Some(Self::Smoker),
+            _ => None,
+        }
+    }
+
+    pub const fn total_slots(self) -> usize {
+        match self {
+            Self::Player | Self::Crafting => 46,
+            Self::Chest => 63,
+            Self::DoubleChest => 90,
+            Self::Furnace | Self::Smoker | Self::BlastFurnace => 39,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ContainerWindowModel {
+    pub open: bool,
+    pub container_id: i32,
+    pub state_id: i32,
+    pub menu: ContainerMenuKind,
+    pub title: String,
+    pub slots: Vec<UiSlotDisplay>,
+    pub carried: UiSlotDisplay,
+    pub furnace_data: [i16; 4], // [burn_left, burn_max, cook_prog, cook_total]
+    pub cursor_px: [f32; 2],
+    pub hovered_slot: Option<usize>,
+}
+
+fn container_panel_bounds(sw: f32, sh: f32, menu: ContainerMenuKind) -> [f32; 4] {
+    let pw = 408.0f32;
+    let ph = match menu {
+        ContainerMenuKind::DoubleChest => 438.0,
+        ContainerMenuKind::Chest => 332.0,
+        _ => 328.0,
+    };
+    let px = ((sw * 0.5) - pw * 0.5).max(12.0);
+    let py = ((sh * 0.5) - ph * 0.5 - 8.0).max(16.0);
+    [px, py, pw, ph]
+}
+
+/// Computes exact `(slot_index, [x, y, size, size])` pixel rects for any open Vanilla container window.
+pub fn container_slot_rects(sw: f32, sh: f32, menu: ContainerMenuKind) -> Vec<(usize, [f32; 4])> {
+    let [px, py, _pw, _ph] = container_panel_bounds(sw, sh, menu);
+    let cell = 36.0f32;
+    let gap = 4.0f32;
+    let gx = px + 24.0;
+    let mut out = Vec::with_capacity(menu.total_slots());
+
+    let inv_y = match menu {
+        ContainerMenuKind::DoubleChest => {
+            let cy = py + 36.0;
+            for row in 0..6usize {
+                for col in 0..9usize {
+                    out.push((
+                        row * 9 + col,
+                        [
+                            gx + (col as f32) * (cell + gap),
+                            cy + (row as f32) * (cell + gap),
+                            cell,
+                            cell,
+                        ],
+                    ));
+                }
+            }
+            cy + 6.0 * (cell + gap) + 12.0
+        }
+        ContainerMenuKind::Chest => {
+            let cy = py + 36.0;
+            for row in 0..3usize {
+                for col in 0..9usize {
+                    out.push((
+                        row * 9 + col,
+                        [
+                            gx + (col as f32) * (cell + gap),
+                            cy + (row as f32) * (cell + gap),
+                            cell,
+                            cell,
+                        ],
+                    ));
+                }
+            }
+            cy + 3.0 * (cell + gap) + 12.0
+        }
+        ContainerMenuKind::Crafting => {
+            let cy = py + 36.0;
+            let crx = gx + 38.0;
+            for row in 0..3usize {
+                for col in 0..3usize {
+                    out.push((
+                        1 + row * 3 + col,
+                        [
+                            crx + (col as f32) * (cell + gap),
+                            cy + (row as f32) * (cell + gap),
+                            cell,
+                            cell,
+                        ],
+                    ));
+                }
+            }
+            out.push((
+                0,
+                [crx + 3.0 * (cell + gap) + 46.0, cy + cell + gap, cell, cell],
+            ));
+            cy + 3.0 * (cell + gap) + 12.0
+        }
+        ContainerMenuKind::Furnace
+        | ContainerMenuKind::Smoker
+        | ContainerMenuKind::BlastFurnace => {
+            let cy = py + 44.0;
+            let fx = gx + 80.0;
+            out.push((0, [fx, cy, cell, cell])); // input
+            out.push((1, [fx, cy + cell + 28.0, cell, cell])); // fuel
+            out.push((2, [fx + 108.0, cy + (cell + 28.0) * 0.5, cell, cell])); // output
+            py + 168.0
+        }
+        ContainerMenuKind::Player => {
+            let cy = py + 36.0;
+            // 4 armor slots (5=helmet..8=boots)
+            for (i, sidx) in (5..=8usize).enumerate() {
+                if i < 3 {
+                    out.push((sidx, [gx, cy + (i as f32) * (cell + gap), cell, cell]));
+                } else {
+                    out.push((sidx, [gx + cell + gap, cy + 2.0 * (cell + gap), cell, cell]));
+                }
+            }
+            // Offhand (45)
+            out.push((45, [gx + cell + gap, cy + cell + gap, cell, cell]));
+            // 2x2 craft grid (1..=4) + output (0)
+            let crx = gx + 3.0 * (cell + gap) + 14.0;
+            for row in 0..2usize {
+                for col in 0..2usize {
+                    out.push((
+                        1 + row * 2 + col,
+                        [
+                            crx + (col as f32) * (cell + gap),
+                            cy + (row as f32) * (cell + gap),
+                            cell,
+                            cell,
+                        ],
+                    ));
+                }
+            }
+            out.push((
+                0,
+                [
+                    crx + 2.0 * (cell + gap) + 32.0,
+                    cy + (cell + gap) * 0.5,
+                    cell,
+                    cell,
+                ],
+            ));
+            cy + 3.0 * (cell + gap) + 12.0
+        }
+    };
+
+    let main_base = match menu {
+        ContainerMenuKind::Player => 9usize,
+        ContainerMenuKind::Crafting => 10,
+        ContainerMenuKind::Chest => 27,
+        ContainerMenuKind::DoubleChest => 54,
+        ContainerMenuKind::Furnace
+        | ContainerMenuKind::Smoker
+        | ContainerMenuKind::BlastFurnace => 3,
+    };
+    for row in 0..3usize {
+        for col in 0..9usize {
+            out.push((
+                main_base + row * 9 + col,
+                [
+                    gx + (col as f32) * (cell + gap),
+                    inv_y + (row as f32) * (cell + gap),
+                    cell,
+                    cell,
+                ],
+            ));
+        }
+    }
+    let hot_y = inv_y + 3.0 * (cell + gap) + 10.0;
+    for col in 0..9usize {
+        out.push((
+            main_base + 27 + col,
+            [gx + (col as f32) * (cell + gap), hot_y, cell, cell],
+        ));
+    }
+    out
+}
+
+pub fn hit_test_container_slot(
+    sw: f32,
+    sh: f32,
+    menu: ContainerMenuKind,
+    cursor: [f32; 2],
+) -> Option<usize> {
+    for (slot_idx, [x, y, w, h]) in container_slot_rects(sw, sh, menu) {
+        if cursor[0] >= x && cursor[0] <= x + w && cursor[1] >= y && cursor[1] <= y + h {
+            return Some(slot_idx);
+        }
+    }
+    None
+}
+
+pub fn is_inside_container_panel(
+    sw: f32,
+    sh: f32,
+    menu: ContainerMenuKind,
+    cursor: [f32; 2],
+) -> bool {
+    let [px, py, pw, ph] = container_panel_bounds(sw, sh, menu);
+    cursor[0] >= px && cursor[0] <= px + pw && cursor[1] >= py && cursor[1] <= py + ph
 }
 
 /// Computes Vanilla-style `(rgba, remaining_ratio)` for a damaged item's durability bar (`green -> yellow -> red`).
@@ -95,6 +328,7 @@ pub struct HudModel {
     pub entity_count: usize,
     pub effect_badges: Vec<(String, [u8; 4])>,
     pub chat_lines: Vec<String>,
+    pub container: ContainerWindowModel,
 }
 
 impl Default for HudModel {
@@ -127,6 +361,7 @@ impl Default for HudModel {
             entity_count: 0,
             effect_badges: Vec::new(),
             chat_lines: Vec::new(),
+            container: ContainerWindowModel::default(),
         }
     }
 }
@@ -226,7 +461,8 @@ pub fn build_full_ui_vertices(m: &HudModel) -> Vec<UiVertex> {
     // 2. Center Crosshair (when playing actively)
     let cx = (sw * 0.5).floor();
     let cy = (sh * 0.5).floor();
-    let modal_open = m.paused || m.inventory_open || m.chat_open || m.health <= 0.0;
+    let modal_open =
+        m.paused || m.inventory_open || m.container.open || m.chat_open || m.health <= 0.0;
     if !modal_open {
         push_rect_px(
             &mut out,
@@ -607,7 +843,7 @@ pub fn build_full_ui_vertices(m: &HudModel) -> Vec<UiVertex> {
     }
 
     // 6. Interactive `E` Inventory & Quick-Crafting Overlay
-    if m.inventory_open {
+    if m.inventory_open && !m.container.open {
         push_rect_px(&mut out, sw, sh, [0.0, 0.0, sw, sh], [8, 10, 16, 178]);
         let pw = 740.0f32;
         let ph = 340.0f32;
@@ -756,6 +992,185 @@ pub fn build_full_ui_vertices(m: &HudModel) -> Vec<UiVertex> {
                 desc,
                 [235, 242, 255, 255],
             );
+        }
+    }
+
+    // 6b. Interactive Mouse Container Window (`OPEN_SCREEN` / `E` Player Inventory)
+    if m.container.open {
+        push_rect_px(&mut out, sw, sh, [0.0, 0.0, sw, sh], [8, 10, 16, 178]);
+        let [px, py, pw, ph] = container_panel_bounds(sw, sh, m.container.menu);
+        push_rect_px(
+            &mut out,
+            sw,
+            sh,
+            [px - 3.0, py - 3.0, pw + 6.0, ph + 6.0],
+            [110, 215, 158, 240],
+        );
+        push_rect_px(&mut out, sw, sh, [px, py, pw, ph], [24, 28, 36, 248]);
+        let title_str = if m.container.title.is_empty() {
+            "CONTAINER"
+        } else {
+            m.container.title.as_str()
+        };
+        push_text_px(
+            &mut out,
+            (sw, sh),
+            (px + 24.0, py + 12.0),
+            1.9,
+            title_str,
+            [110, 235, 165, 255],
+        );
+
+        // Furnace burn flame & cook progress bars (`SET_CONTAINER_DATA`)
+        if matches!(
+            m.container.menu,
+            ContainerMenuKind::Furnace
+                | ContainerMenuKind::Smoker
+                | ContainerMenuKind::BlastFurnace
+        ) {
+            let burn_left = f32::from(m.container.furnace_data[0].max(0));
+            let burn_max = f32::from(m.container.furnace_data[1].max(1));
+            let cook_prog = f32::from(m.container.furnace_data[2].max(0));
+            let cook_tot = f32::from(m.container.furnace_data[3].max(1));
+            let burn_ratio = (burn_left / burn_max).clamp(0.0, 1.0);
+            let cook_ratio = (cook_prog / cook_tot).clamp(0.0, 1.0);
+            let fx = px + 104.0;
+            let fy = py + 84.0;
+            push_rect_px(
+                &mut out,
+                sw,
+                sh,
+                [fx + 6.0, fy, 24.0, 18.0],
+                [16, 18, 24, 240],
+            );
+            if burn_ratio > 0.0 {
+                let bh = (18.0 * burn_ratio).max(2.0);
+                push_rect_px(
+                    &mut out,
+                    sw,
+                    sh,
+                    [fx + 6.0, fy + (18.0 - bh), 24.0, bh],
+                    [248, 148, 42, 255],
+                );
+            }
+            push_rect_px(
+                &mut out,
+                sw,
+                sh,
+                [fx + 46.0, fy - 4.0, 52.0, 12.0],
+                [16, 18, 24, 240],
+            );
+            if cook_ratio > 0.0 {
+                push_rect_px(
+                    &mut out,
+                    sw,
+                    sh,
+                    [fx + 46.0, fy - 4.0, (52.0 * cook_ratio).max(2.0), 12.0],
+                    [118, 246, 142, 255],
+                );
+            }
+        }
+
+        let rects = container_slot_rects(sw, sh, m.container.menu);
+        for (slot_idx, [sx, sy, sw_px, sh_px]) in rects {
+            let is_hov = m.container.hovered_slot == Some(slot_idx);
+            let bg = if is_hov {
+                [64, 74, 94, 245]
+            } else {
+                [40, 46, 58, 240]
+            };
+            push_rect_px(&mut out, sw, sh, [sx, sy, sw_px, sh_px], bg);
+            if let Some(&s) = m.container.slots.get(slot_idx)
+                && s.count > 0
+            {
+                push_rect_px(
+                    &mut out,
+                    sw,
+                    sh,
+                    [sx + 6.0, sy + 6.0, sw_px - 12.0, 9.0],
+                    [s.top_color[0], s.top_color[1], s.top_color[2], 255],
+                );
+                push_rect_px(
+                    &mut out,
+                    sw,
+                    sh,
+                    [sx + 6.0, sy + 15.0, sw_px - 12.0, sh_px - 21.0],
+                    [s.side_color[0], s.side_color[1], s.side_color[2], 255],
+                );
+                if s.count > 1 {
+                    let cstr = s.count.to_string();
+                    push_text_px(
+                        &mut out,
+                        (sw, sh),
+                        (
+                            sx + sw_px - (cstr.len() as f32) * 8.0 - 2.0,
+                            sy + sh_px - 12.0,
+                        ),
+                        1.3,
+                        &cstr,
+                        [255, 255, 255, 255],
+                    );
+                }
+                push_slot_durability_bar(
+                    &mut out,
+                    (sw, sh),
+                    [sx, sy, sw_px],
+                    s.damage,
+                    s.max_damage,
+                );
+            }
+        }
+
+        // Hover tooltip
+        if let Some(hov) = m.container.hovered_slot
+            && let Some(s) = m.container.slots.get(hov)
+            && s.count > 0
+            && !s.label.is_empty()
+        {
+            let tw = ((s.label.len() as f32) * 9.0 + 16.0).max(60.0);
+            let tx = (m.container.cursor_px[0] + 14.0).min(sw - tw - 8.0);
+            let ty = (m.container.cursor_px[1] - 24.0).max(8.0);
+            push_rect_px(&mut out, sw, sh, [tx, ty, tw, 20.0], [14, 16, 26, 240]);
+            push_text_px(
+                &mut out,
+                (sw, sh),
+                (tx + 8.0, ty + 4.0),
+                1.5,
+                s.label,
+                [245, 248, 255, 255],
+            );
+        }
+
+        // Floating cursor carried stack
+        if m.container.carried.count > 0 {
+            let cs = m.container.carried;
+            let sx = m.container.cursor_px[0] - 14.0;
+            let sy = m.container.cursor_px[1] - 14.0;
+            push_rect_px(
+                &mut out,
+                sw,
+                sh,
+                [sx, sy, 28.0, 9.0],
+                [cs.top_color[0], cs.top_color[1], cs.top_color[2], 255],
+            );
+            push_rect_px(
+                &mut out,
+                sw,
+                sh,
+                [sx, sy + 9.0, 28.0, 19.0],
+                [cs.side_color[0], cs.side_color[1], cs.side_color[2], 255],
+            );
+            if cs.count > 1 {
+                let cstr = cs.count.to_string();
+                push_text_px(
+                    &mut out,
+                    (sw, sh),
+                    (sx + 28.0 - (cstr.len() as f32) * 8.0, sy + 18.0),
+                    1.3,
+                    &cstr,
+                    [255, 255, 255, 255],
+                );
+            }
         }
     }
 

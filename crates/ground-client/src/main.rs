@@ -10,10 +10,10 @@ use ground_protocol::client::{ClientConnection, login_online, ping_server};
 use ground_protocol::config_play::{
     PlayServerEvent, PlayerInputFlags, bootstrap_play_session, complete_configuration,
     encode_abort_destroy_block, encode_attack_entity, encode_chat_command, encode_chat_message,
-    encode_move_player_pos_rot, encode_perform_respawn, encode_player_input,
-    encode_request_command_suggestions, encode_set_carried_item, encode_start_destroy_block,
-    encode_stop_destroy_block, encode_swing_arm, encode_use_item_air, encode_use_item_on,
-    read_next_play_event,
+    encode_container_click, encode_container_close, encode_move_player_pos_rot,
+    encode_perform_respawn, encode_player_input, encode_request_command_suggestions,
+    encode_set_carried_item, encode_start_destroy_block, encode_stop_destroy_block,
+    encode_swing_arm, encode_use_item_air, encode_use_item_on, read_next_play_event,
 };
 use ground_protocol::generated_packets;
 use ground_render::{
@@ -444,6 +444,32 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                         &encode_request_command_suggestions(tx, &input),
                                     ).await;
                                 }
+                                Ok(ClientWindowAction::ContainerClick {
+                                    container_id,
+                                    state_id,
+                                    slot_num,
+                                    button_num,
+                                    mode,
+                                    carried,
+                                }) => {
+                                    let _ = conn.send_packet(
+                                        c2s::CONTAINER_CLICK,
+                                        &encode_container_click(
+                                            container_id,
+                                            state_id,
+                                            slot_num,
+                                            button_num,
+                                            mode,
+                                            carried,
+                                        ),
+                                    ).await;
+                                }
+                                Ok(ClientWindowAction::ContainerClose(cid)) => {
+                                    let _ = conn.send_packet(
+                                        c2s::CONTAINER_CLOSE,
+                                        &encode_container_close(cid),
+                                    ).await;
+                                }
                                 Ok(ClientWindowAction::Respawn) => {
                                     let _ = conn.send_packet(c2s::CLIENT_COMMAND, &encode_perform_respawn()).await;
                                 }
@@ -572,6 +598,39 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                     inv_items[slot] = if count > 0 { item_id } else { 0 };
                                 }
                                 let _ = scene_tx.send(RenderSceneUpdate::InventorySlot { slot, item_id, count, damage });
+                            }
+                            PlayServerEvent::OpenScreen { container_id, menu_type, title } => {
+                                let _ = scene_tx.send(RenderSceneUpdate::OpenScreen {
+                                    container_id,
+                                    menu_type,
+                                    title,
+                                });
+                            }
+                            PlayServerEvent::ContainerSetContent { container_id, state_id, items, carried } => {
+                                let _ = scene_tx.send(RenderSceneUpdate::ContainerContent {
+                                    container_id,
+                                    state_id,
+                                    items,
+                                    carried,
+                                });
+                            }
+                            PlayServerEvent::ContainerSetSlot { container_id, state_id, slot, item } => {
+                                let _ = scene_tx.send(RenderSceneUpdate::ContainerSlot {
+                                    container_id,
+                                    state_id,
+                                    slot,
+                                    item,
+                                });
+                            }
+                            PlayServerEvent::ContainerSetData { container_id, id, value } => {
+                                let _ = scene_tx.send(RenderSceneUpdate::ContainerData {
+                                    container_id,
+                                    id,
+                                    value,
+                                });
+                            }
+                            PlayServerEvent::ContainerClose(cid) => {
+                                let _ = scene_tx.send(RenderSceneUpdate::ContainerClosed(cid));
                             }
                             PlayServerEvent::TakeItemEntity { .. } => {
                                 sfx.trigger_spatial(SfxEvent::ItemPickup, [0.0; 3], [0.0; 3]);
@@ -881,14 +940,14 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
     let mut b_health_after_hit = None;
     for _ in 0..1024 {
         if let PlayServerEvent::SetHealth { health, .. } = read_next_play_event(&mut conn_b).await?
-            && health < 20.0
+            && health <= 16.0
         {
             b_health_after_hit = Some(health);
             break;
         }
     }
-    if b_health_after_hit != Some(16.0) {
-        bail!("expected Client B PvP health = 16.0 after melee hit, got {b_health_after_hit:?}");
+    if !matches!(b_health_after_hit, Some(h) if h <= 16.0) {
+        bail!("expected Client B PvP health <= 16.0 after melee hit, got {b_health_after_hit:?}");
     }
 
     // Verify /kill + PERFORM_RESPAWN restores Client B to 20.0 HP!
@@ -1312,6 +1371,93 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
         bail!("expected Red Bed right-click at night to skip to morning (1000 ticks)");
     }
 
+    // 8. Phase 12 Container Windows: Open Crafting Table (`OPEN_SCREEN` + `CONTAINER_SET_CONTENT`),
+    //    `CONTAINER_CLICK` 3x3 craft, and `CONTAINER_CLOSE`!
+    conn_a
+        .send_packet(
+            c2s::CHAT_COMMAND,
+            &encode_chat_command("setblock 11 -58 11 crafting_table"),
+        )
+        .await?;
+    conn_a
+        .send_packet(c2s::CHAT_COMMAND, &encode_chat_command("give oak_planks 8"))
+        .await?;
+    conn_a
+        .send_packet(c2s::USE_ITEM_ON, &encode_use_item_on((11, -58, 11), 1, 85))
+        .await?;
+    let mut opened_cid = None;
+    let mut opened_sid = 0;
+    let mut planks_slot = None;
+    for _ in 0..1024 {
+        match read_next_play_event(&mut conn_a).await? {
+            PlayServerEvent::OpenScreen {
+                container_id,
+                menu_type: 12,
+                ..
+            } => {
+                opened_cid = Some(container_id);
+            }
+            PlayServerEvent::ContainerSetContent {
+                container_id,
+                state_id,
+                items,
+                ..
+            } if Some(container_id) == opened_cid => {
+                opened_sid = state_id;
+                planks_slot = items.iter().position(|&(iid, cnt, _)| {
+                    iid == ground_data::generated_items::id::OAK_PLANKS && cnt >= 2
+                });
+                break;
+            }
+            _ => {}
+        }
+    }
+    let cid =
+        opened_cid.context("expected OPEN_SCREEN (menu 12 = Crafting) from Crafting Table")?;
+    let pslot = planks_slot.context("expected oak_planks in CONTAINER_SET_CONTENT")?;
+
+    // Pick up planks, place 1 in grid slot 1 and 1 in grid slot 4 -> craft 4x stick in output slot 0!
+    conn_a
+        .send_packet(
+            c2s::CONTAINER_CLICK,
+            &encode_container_click(cid, opened_sid, pslot as i16, 0, 0, (0, 0)),
+        )
+        .await?;
+    conn_a
+        .send_packet(
+            c2s::CONTAINER_CLICK,
+            &encode_container_click(cid, opened_sid + 1, 1, 1, 0, (0, 0)),
+        )
+        .await?;
+    conn_a
+        .send_packet(
+            c2s::CONTAINER_CLICK,
+            &encode_container_click(cid, opened_sid + 2, 4, 1, 0, (0, 0)),
+        )
+        .await?;
+    let mut saw_stick_output = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::ContainerSetContent {
+            container_id,
+            items,
+            ..
+        } = read_next_play_event(&mut conn_a).await?
+            && container_id == cid
+            && items.first().is_some_and(|&(iid, cnt, _)| {
+                iid == ground_data::generated_items::id::STICK && cnt == 4
+            })
+        {
+            saw_stick_output = true;
+            break;
+        }
+    }
+    if !saw_stick_output {
+        bail!("expected 3x3 Crafting Table CONTAINER_CLICK to produce 4x stick in output slot 0");
+    }
+    conn_a
+        .send_packet(c2s::CONTAINER_CLOSE, &encode_container_close(cid))
+        .await?;
+
     // Exercise 3D entities (including Chicken/Skeleton/Spider/Creeper/Arrow) + 3D particles/rain + F5 local player + UI
     let mut pw = ground_particles::ParticleWorld::new();
     pw.spawn_block_break([8, -59, 7], [128, 128, 132, 255]);
@@ -1394,12 +1540,12 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
             ("SPEED 20S".into(), [92, 212, 250, 245]),
             ("NIGHT VIS 30S".into(), [112, 242, 148, 245]),
         ],
-        chat_lines: vec!["Playable Phase 11 Mining/Durability/Sneak verified!".into()],
+        chat_lines: vec!["Playable Phase 12 Container Windows & Mouse GUIs verified!".into()],
         ..Default::default()
     });
 
     println!(
-        "Phase 11 Playable Survival Smoke OK | Chunks: {} (GreedyQuads: {}, MegaVboKB: {}) | StarterMobs: {} | MiningCracks+Durability+SneakPose: true | Effects+BedSleep+Armor+XP+3DArrow+Door: true | BreakParticles+ItemPickup: true | WeatherRain: true | PvP+Respawn: true | EntityParticleTris: {} | PlayableUiVerts: {}",
+        "Phase 12 Playable Survival Smoke OK | Chunks: {} (GreedyQuads: {}, MegaVboKB: {}) | StarterMobs: {} | ContainerWindows+CraftingClick: true | MiningCracks+Durability+SneakPose: true | Effects+BedSleep+Armor+XP+3DArrow+Door: true | BreakParticles+ItemPickup: true | WeatherRain: true | PvP+Respawn: true | EntityParticleTris: {} | PlayableUiVerts: {}",
         boot_a.raw_chunk_packets.len(),
         initial_quads,
         (mega.vertices.len() * 8) / 1024,

@@ -9,7 +9,10 @@ use ground_data::{generated_entities, generated_items, item_max_durability};
 use ground_effects::ClientEffects;
 use ground_particles::{Particle, ParticleWorld};
 use ground_progression::ProgressionState;
-use ground_ui::{HudModel, QUICK_CRAFT_RECIPES, UiSlotDisplay, UiVertex, build_full_ui_vertices};
+use ground_ui::{
+    ContainerMenuKind, HudModel, QUICK_CRAFT_RECIPES, UiSlotDisplay, UiVertex,
+    build_full_ui_vertices, hit_test_container_slot, is_inside_container_panel,
+};
 use ground_world::assets::{
     ATLAS_LAYER_COUNT, BlockTextureAtlas, TILE_SIZE, procedural_block_color,
 };
@@ -66,6 +69,29 @@ pub enum RenderSceneUpdate {
         count: u8,
         damage: u16,
     },
+    OpenScreen {
+        container_id: i32,
+        menu_type: i32,
+        title: String,
+    },
+    ContainerContent {
+        container_id: i32,
+        state_id: i32,
+        items: Vec<(u32, u8, u16)>,
+        carried: (u32, u8, u16),
+    },
+    ContainerSlot {
+        container_id: i32,
+        state_id: i32,
+        slot: i16,
+        item: (u32, u8, u16),
+    },
+    ContainerData {
+        container_id: i32,
+        id: i16,
+        value: i16,
+    },
+    ContainerClosed(i32),
     ChatLine(String),
     TabHint(String),
     TargetBlock(Option<[i32; 3]>),
@@ -123,6 +149,15 @@ pub enum ClientWindowAction {
     },
     SendChatOrCommand(String),
     RequestTabComplete(String),
+    ContainerClick {
+        container_id: i32,
+        state_id: i32,
+        slot_num: i16,
+        button_num: i8,
+        mode: i32,
+        carried: (u32, u8),
+    },
+    ContainerClose(i32),
     Respawn,
 }
 
@@ -1112,6 +1147,7 @@ pub fn ui_slot_for_item_damaged(item_id: u32, count: u8, damage: u16) -> UiSlotD
     let max_damage = item_max_durability(item_id).unwrap_or(0);
     let Some(def) = generated_items::by_id(item_id) else {
         return UiSlotDisplay {
+            item_id,
             count,
             damage,
             max_damage,
@@ -1127,6 +1163,7 @@ pub fn ui_slot_for_item_damaged(item_id: u32, count: u8, damage: u16) -> UiSlotD
         .map(|r| r.default_state_id)
     {
         return UiSlotDisplay {
+            item_id,
             count,
             damage,
             max_damage,
@@ -1153,6 +1190,7 @@ pub fn ui_slot_for_item_damaged(item_id: u32, count: u8, damage: u16) -> UiSlotD
         ([226, 116, 106, 255], [182, 82, 74, 255])
     };
     UiSlotDisplay {
+        item_id,
         count,
         damage,
         max_damage,
@@ -1638,6 +1676,7 @@ impl VoxelRenderer {
             entity_count: initial_entities.len(),
             effect_badges: Vec::new(),
             chat_lines: Vec::new(),
+            container: Default::default(),
         };
 
         let mut renderer = Self {
@@ -2108,6 +2147,8 @@ struct VoxelApp {
     renderer: Option<VoxelRenderer>,
     pressed_keys: HashSet<KeyCode>,
     lmb_held: bool,
+    drag_button: Option<u8>,
+    last_slot_click: Option<(Instant, usize)>,
     paused: bool,
     inventory_open: bool,
     chat_open: bool,
@@ -2221,8 +2262,42 @@ impl ApplicationHandler for VoxelApp {
                     r.resize(size);
                 }
             }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(r) = &mut self.renderer
+                    && r.hud_model.container.open
+                {
+                    let cx = position.x as f32;
+                    let cy = position.y as f32;
+                    r.hud_model.container.cursor_px = [cx, cy];
+                    let sw = r.config.width.max(1) as f32;
+                    let sh = r.config.height.max(1) as f32;
+                    let menu = r.hud_model.container.menu;
+                    let hov = hit_test_container_slot(sw, sh, menu, [cx, cy]);
+                    r.hud_model.container.hovered_slot = hov;
+                    if let (Some(btn), Some(slot_idx)) = (self.drag_button, hov)
+                        && let Some(bridge) = &self.bridge
+                    {
+                        let _ = bridge.action_tx.send(ClientWindowAction::ContainerClick {
+                            container_id: r.hud_model.container.container_id,
+                            state_id: r.hud_model.container.state_id,
+                            slot_num: slot_idx as i16,
+                            button_num: ((btn << 2) | 1) as i8,
+                            mode: 5, // QUICK_CRAFT phase 1 (add slot)
+                            carried: (
+                                r.hud_model.container.carried.item_id,
+                                r.hud_model.container.carried.count,
+                            ),
+                        });
+                    }
+                    r.rebuild_hud();
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } => {
-                if self.paused || self.inventory_open || self.chat_open {
+                let container_open = self
+                    .renderer
+                    .as_ref()
+                    .is_some_and(|r| r.hud_model.container.open);
+                if self.paused || self.inventory_open || container_open || self.chat_open {
                     return;
                 }
                 let step: isize = match delta {
@@ -2259,6 +2334,108 @@ impl ApplicationHandler for VoxelApp {
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                if let Some(r) = &mut self.renderer
+                    && r.hud_model.container.open
+                {
+                    let cid = r.hud_model.container.container_id;
+                    let sid = r.hud_model.container.state_id;
+                    let carried = (
+                        r.hud_model.container.carried.item_id,
+                        r.hud_model.container.carried.count,
+                    );
+                    let sw = r.config.width.max(1) as f32;
+                    let sh = r.config.height.max(1) as f32;
+                    let cursor = r.hud_model.container.cursor_px;
+                    let menu = r.hud_model.container.menu;
+                    let hov = hit_test_container_slot(sw, sh, menu, cursor);
+
+                    if state == ElementState::Released {
+                        if let Some(btn) = self.drag_button.take()
+                            && let Some(bridge) = &self.bridge
+                        {
+                            let _ = bridge.action_tx.send(ClientWindowAction::ContainerClick {
+                                container_id: cid,
+                                state_id: sid,
+                                slot_num: -999,
+                                button_num: ((btn << 2) | 2) as i8,
+                                mode: 5, // QUICK_CRAFT phase 2 (end)
+                                carried,
+                            });
+                        }
+                        if button == MouseButton::Left {
+                            self.lmb_held = false;
+                        }
+                        return;
+                    }
+
+                    let shift_held = self.pressed_keys.contains(&KeyCode::ShiftLeft)
+                        || self.pressed_keys.contains(&KeyCode::ShiftRight);
+                    if let Some(bridge) = &self.bridge {
+                        if let Some(slot_idx) = hov {
+                            if shift_held {
+                                let _ = bridge.action_tx.send(ClientWindowAction::ContainerClick {
+                                    container_id: cid,
+                                    state_id: sid,
+                                    slot_num: slot_idx as i16,
+                                    button_num: if button == MouseButton::Right { 1 } else { 0 },
+                                    mode: 1, // QUICK_MOVE
+                                    carried,
+                                });
+                            } else if button == MouseButton::Left
+                                && carried.0 > 0
+                                && self.last_slot_click.is_some_and(|(t, s)| {
+                                    s == slot_idx && t.elapsed().as_millis() < 320
+                                })
+                            {
+                                self.last_slot_click = None;
+                                let _ = bridge.action_tx.send(ClientWindowAction::ContainerClick {
+                                    container_id: cid,
+                                    state_id: sid,
+                                    slot_num: slot_idx as i16,
+                                    button_num: 0,
+                                    mode: 6, // PICKUP_ALL (double-click collect)
+                                    carried,
+                                });
+                            } else {
+                                if button == MouseButton::Left {
+                                    self.last_slot_click = Some((Instant::now(), slot_idx));
+                                }
+                                let _ = bridge.action_tx.send(ClientWindowAction::ContainerClick {
+                                    container_id: cid,
+                                    state_id: sid,
+                                    slot_num: slot_idx as i16,
+                                    button_num: if button == MouseButton::Right { 1 } else { 0 },
+                                    mode: 0, // PICKUP
+                                    carried,
+                                });
+                                if carried.0 > 0 {
+                                    let btn_code = if button == MouseButton::Right { 1 } else { 0 };
+                                    self.drag_button = Some(btn_code);
+                                    let _ =
+                                        bridge.action_tx.send(ClientWindowAction::ContainerClick {
+                                            container_id: cid,
+                                            state_id: sid,
+                                            slot_num: -999,
+                                            button_num: (btn_code << 2) as i8,
+                                            mode: 5, // QUICK_CRAFT phase 0 (start)
+                                            carried,
+                                        });
+                                }
+                            }
+                        } else if !is_inside_container_panel(sw, sh, menu, cursor) && carried.0 > 0
+                        {
+                            let _ = bridge.action_tx.send(ClientWindowAction::ContainerClick {
+                                container_id: cid,
+                                state_id: sid,
+                                slot_num: -999,
+                                button_num: if button == MouseButton::Right { 1 } else { 0 },
+                                mode: 0, // drop carried outside window
+                                carried,
+                            });
+                        }
+                    }
+                    return;
+                }
                 if state == ElementState::Released {
                     if button == MouseButton::Left {
                         self.lmb_held = false;
@@ -2425,6 +2602,26 @@ impl ApplicationHandler for VoxelApp {
                 if state == ElementState::Pressed {
                     match code {
                         KeyCode::Escape => {
+                            let open_cid = self.renderer.as_ref().and_then(|r| {
+                                r.hud_model
+                                    .container
+                                    .open
+                                    .then_some(r.hud_model.container.container_id)
+                            });
+                            if let Some(cid) = open_cid {
+                                self.drag_button = None;
+                                if let Some(b) = &self.bridge {
+                                    let _ =
+                                        b.action_tx.send(ClientWindowAction::ContainerClose(cid));
+                                }
+                                if let Some(r) = &mut self.renderer {
+                                    r.hud_mut().container.open = false;
+                                    r.hud_mut().container.carried = UiSlotDisplay::default();
+                                    r.rebuild_hud();
+                                }
+                                self.set_cursor_locked(true);
+                                return;
+                            }
                             if self.inventory_open {
                                 self.inventory_open = false;
                                 self.set_cursor_locked(true);
@@ -2444,6 +2641,26 @@ impl ApplicationHandler for VoxelApp {
                         }
                         KeyCode::KeyE => {
                             self.paused = false;
+                            let was_container_open = self
+                                .renderer
+                                .as_ref()
+                                .is_some_and(|r| r.hud_model.container.open);
+                            if was_container_open {
+                                self.drag_button = None;
+                                if let Some(r) = &mut self.renderer {
+                                    let cid = r.hud_model.container.container_id;
+                                    if let Some(b) = &self.bridge {
+                                        let _ = b
+                                            .action_tx
+                                            .send(ClientWindowAction::ContainerClose(cid));
+                                    }
+                                    r.hud_mut().container.open = false;
+                                    r.hud_mut().container.carried = UiSlotDisplay::default();
+                                    r.rebuild_hud();
+                                }
+                                self.set_cursor_locked(true);
+                                return;
+                            }
                             self.inventory_open = !self.inventory_open;
                             self.set_cursor_locked(!self.inventory_open);
                             self.pressed_keys.clear();
@@ -2489,6 +2706,28 @@ impl ApplicationHandler for VoxelApp {
                             event_loop.exit();
                             return;
                         }
+                        KeyCode::KeyQ => {
+                            if let Some(r) = &self.renderer
+                                && r.hud_model.container.open
+                                && let Some(hov) = r.hud_model.container.hovered_slot
+                                && let Some(b) = &self.bridge
+                            {
+                                let ctrl = self.pressed_keys.contains(&KeyCode::ControlLeft)
+                                    || self.pressed_keys.contains(&KeyCode::ControlRight);
+                                let _ = b.action_tx.send(ClientWindowAction::ContainerClick {
+                                    container_id: r.hud_model.container.container_id,
+                                    state_id: r.hud_model.container.state_id,
+                                    slot_num: hov as i16,
+                                    button_num: if ctrl { 1 } else { 0 },
+                                    mode: 4, // THROW
+                                    carried: (
+                                        r.hud_model.container.carried.item_id,
+                                        r.hud_model.container.carried.count,
+                                    ),
+                                });
+                                return;
+                            }
+                        }
                         KeyCode::KeyF => {
                             self.survival_physics = !self.survival_physics;
                             if let Some(r) = &mut self.renderer {
@@ -2525,7 +2764,25 @@ impl ApplicationHandler for VoxelApp {
                         _ => None,
                     };
                     if let Some(slot) = digit_key {
-                        if self.inventory_open {
+                        if let Some(r) = &self.renderer
+                            && r.hud_model.container.open
+                        {
+                            if let Some(hov) = r.hud_model.container.hovered_slot
+                                && let Some(b) = &self.bridge
+                            {
+                                let _ = b.action_tx.send(ClientWindowAction::ContainerClick {
+                                    container_id: r.hud_model.container.container_id,
+                                    state_id: r.hud_model.container.state_id,
+                                    slot_num: hov as i16,
+                                    button_num: slot as i8,
+                                    mode: 2, // SWAP (hotbar 0..=8)
+                                    carried: (
+                                        r.hud_model.container.carried.item_id,
+                                        r.hud_model.container.carried.count,
+                                    ),
+                                });
+                            }
+                        } else if self.inventory_open {
                             if let Some(&(recipe_key, _)) = QUICK_CRAFT_RECIPES.get(slot)
                                 && let Some(b) = &self.bridge
                             {
@@ -2561,6 +2818,8 @@ impl ApplicationHandler for VoxelApp {
                 self.last_frame = now;
 
                 let mut hud_dirty = false;
+                let mut unlock_cursor = false;
+                let mut lock_cursor = false;
                 if let Some(bridge) = &self.bridge {
                     while let Ok(update) = bridge.scene_rx.try_recv() {
                         match update {
@@ -2617,6 +2876,102 @@ impl ApplicationHandler for VoxelApp {
                                         r.update_armor_slot(slot - 36, item_id, count);
                                         hud_dirty = true;
                                     }
+                                }
+                            }
+                            RenderSceneUpdate::OpenScreen {
+                                container_id,
+                                menu_type,
+                                title,
+                            } => {
+                                if let Some(menu) = ContainerMenuKind::from_protocol_id(menu_type)
+                                    && let Some(r) = &mut self.renderer
+                                {
+                                    self.paused = false;
+                                    self.inventory_open = false;
+                                    self.chat_open = false;
+                                    self.pressed_keys.clear();
+                                    let c = &mut r.hud_mut().container;
+                                    c.open = true;
+                                    c.container_id = container_id;
+                                    c.state_id = 0;
+                                    c.menu = menu;
+                                    c.title = title;
+                                    c.slots = vec![UiSlotDisplay::default(); menu.total_slots()];
+                                    c.carried = UiSlotDisplay::default();
+                                    c.furnace_data = [0, 0, 0, 60];
+                                    c.hovered_slot = None;
+                                    unlock_cursor = true;
+                                    hud_dirty = true;
+                                }
+                            }
+                            RenderSceneUpdate::ContainerContent {
+                                container_id,
+                                state_id,
+                                items,
+                                carried,
+                            } => {
+                                if let Some(r) = &mut self.renderer {
+                                    let c = &mut r.hud_mut().container;
+                                    if c.open && c.container_id == container_id {
+                                        c.state_id = state_id;
+                                        c.slots = items
+                                            .into_iter()
+                                            .map(|(iid, cnt, dmg)| {
+                                                ui_slot_for_item_damaged(iid, cnt, dmg)
+                                            })
+                                            .collect();
+                                        c.carried = ui_slot_for_item_damaged(
+                                            carried.0, carried.1, carried.2,
+                                        );
+                                        hud_dirty = true;
+                                    }
+                                }
+                            }
+                            RenderSceneUpdate::ContainerSlot {
+                                container_id,
+                                state_id,
+                                slot,
+                                item,
+                            } => {
+                                if let Some(r) = &mut self.renderer {
+                                    let c = &mut r.hud_mut().container;
+                                    if c.open && c.container_id == container_id {
+                                        c.state_id = state_id;
+                                        let disp = ui_slot_for_item_damaged(item.0, item.1, item.2);
+                                        if slot == -1 {
+                                            c.carried = disp;
+                                        } else if let Some(dst) = c.slots.get_mut(slot as usize) {
+                                            *dst = disp;
+                                        }
+                                        hud_dirty = true;
+                                    }
+                                }
+                            }
+                            RenderSceneUpdate::ContainerData {
+                                container_id,
+                                id,
+                                value,
+                            } => {
+                                if let Some(r) = &mut self.renderer {
+                                    let c = &mut r.hud_mut().container;
+                                    if c.open
+                                        && c.container_id == container_id
+                                        && (0..4).contains(&id)
+                                    {
+                                        c.furnace_data[id as usize] = value;
+                                        hud_dirty = true;
+                                    }
+                                }
+                            }
+                            RenderSceneUpdate::ContainerClosed(cid) => {
+                                if let Some(r) = &mut self.renderer
+                                    && r.hud_mut().container.open
+                                    && r.hud_mut().container.container_id == cid
+                                {
+                                    r.hud_mut().container.open = false;
+                                    r.hud_mut().container.carried = UiSlotDisplay::default();
+                                    lock_cursor = true;
+                                    hud_dirty = true;
                                 }
                             }
                             RenderSceneUpdate::LocalCrackOverlay(crack) => {
@@ -2697,6 +3052,11 @@ impl ApplicationHandler for VoxelApp {
                         }
                     }
                 }
+                if unlock_cursor {
+                    self.set_cursor_locked(false);
+                } else if lock_cursor {
+                    self.set_cursor_locked(true);
+                }
 
                 if self.swing_timer > 0.0 {
                     self.swing_timer = (self.swing_timer - dt * 4.5).max(0.0);
@@ -2711,7 +3071,11 @@ impl ApplicationHandler for VoxelApp {
                     hud_dirty = true;
                 }
 
-                if !self.paused && !self.inventory_open && !self.chat_open {
+                let container_open = self
+                    .renderer
+                    .as_ref()
+                    .is_some_and(|r| r.hud_model.container.open);
+                if !self.paused && !self.inventory_open && !container_open && !self.chat_open {
                     let turn_speed = 2.0;
                     if self.pressed_keys.contains(&KeyCode::ArrowLeft) {
                         self.camera.yaw_rad -= turn_speed * dt;
@@ -2918,6 +3282,8 @@ pub fn run_voxel_window(launch: WindowLaunchConfig) -> Result<()> {
         renderer: None,
         pressed_keys: HashSet::new(),
         lmb_held: false,
+        drag_button: None,
+        last_slot_click: None,
         paused: false,
         inventory_open: false,
         chat_open: false,

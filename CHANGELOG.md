@@ -4,7 +4,16 @@ All notable milestones, architectural additions, and verified changes in `Solara
 
 ---
 
-## [Phase 11 — Mining Progress, `0..=9` Crack Overlay, Durability Bars & `Shift` Ledge-Guard] — 2026-12-02
+## [Phase 12 — Interactive Mouse Container GUIs (`OPEN_SCREEN` / `CONTAINER_CLICK`)] — 2026-12-02
+### Added
+- Added MC `26.3` (`777`) container protocol codecs in `ground-protocol/src/config_play.rs`: `encode_container_close`, `encode_container_click` (`PICKUP`, `QUICK_MOVE`, `SWAP`, `CLONE`, `THROW`, `QUICK_CRAFT`, `PICKUP_ALL`), `read_optional_item_stack`, and `PlayServerEvent::{OpenScreen, ContainerSetContent, ContainerSetSlot, ContainerSetData, ContainerClose}` plus round-trip unit tests.
+- Added `ContainerMenuKind`, `ContainerWindowModel`, `container_slot_rects`, `hit_test_container_slot`, `is_inside_container_panel`, and section `6b` rendering (Furnace/Smoker/Blast Furnace flame & cook bars, slot hover highlight, tooltips, and floating cursor item) in `ground-ui/src/hud_layout.rs`.
+- Added interactive container mouse/keyboard state machine in `ground-render/src/lib.rs` and wired `ClientWindowAction::{ContainerClick, ContainerClose}` + server `OpenScreen` / `ContainerSet*` / `ContainerClose` events in `ground-client/src/main.rs`.
+- Expanded `--multiplayer-smoke` with live `OPEN_SCREEN` + `CONTAINER_CLICK` (`3x3` Crafting Table) + `CONTAINER_CLOSE` E2E verification and verified **`28/28`** tests + `--ping`, `--headless-smoke`, `--gameplay-smoke`, and `--multiplayer-smoke` passing (`0` clippy warnings across default & `--all-features`).
+
+---
+
+## [Phase 11 — Mining Progress, `0..=9` Crack Overlay, Durability Bars & `Shift` Ledge-Guard] — 2026-12-02 (`bea95e7`)
 ### Added
 - Added `crates/ground-world/src/mining.rs` (`ClientMiningTracker`, block hardness, tool tier/speed multipliers, water/air penalties, and `0..=9` crack-stage calculation) wired into `ground-client` to emit `START_DESTROY_BLOCK` / `ABORT_DESTROY_BLOCK` / `STOP_DESTROY_BLOCK` while LMB is held (Creative remains instant).
 - Added 3D progressive `0..=9` block crack overlay rendering in `ground-render` (`push_block_crack_overlay`) for both local mining and remote `s2c::BLOCK_DESTRUCTION` (`0x05`) events.

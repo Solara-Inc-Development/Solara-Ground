@@ -14,8 +14,9 @@ pub struct UiVertex {
 }
 
 pub use hud_layout::{
-    HudModel, QUICK_CRAFT_RECIPES, UiSlotDisplay, build_full_ui_vertices,
-    durability_bar_color_and_ratio,
+    ContainerMenuKind, ContainerWindowModel, HudModel, QUICK_CRAFT_RECIPES, UiSlotDisplay,
+    build_full_ui_vertices, container_slot_rects, durability_bar_color_and_ratio,
+    hit_test_container_slot, is_inside_container_panel,
 };
 
 #[cfg(test)]
@@ -41,6 +42,7 @@ mod tests {
             ..Default::default()
         };
         model.inventory_slots[0] = UiSlotDisplay {
+            item_id: 1,
             count: 1,
             damage: 15,
             max_damage: 59,
@@ -56,5 +58,35 @@ mod tests {
         let verts = build_full_ui_vertices(&model);
         assert!(verts.len() > 1200);
         assert_eq!(verts.len() % 6, 0);
+
+        // Phase 12: ContainerWindowModel hit-testing & furnace/chest/crafting rendering
+        let rects = container_slot_rects(1280.0, 720.0, ContainerMenuKind::Crafting);
+        assert_eq!(rects.len(), 46);
+        let (slot0, r0) = rects[0];
+        assert_eq!(
+            hit_test_container_slot(
+                1280.0,
+                720.0,
+                ContainerMenuKind::Crafting,
+                [r0[0] + 4.0, r0[1] + 4.0]
+            ),
+            Some(slot0)
+        );
+        model.inventory_open = false;
+        model.container = ContainerWindowModel {
+            open: true,
+            container_id: 2,
+            state_id: 1,
+            menu: ContainerMenuKind::Furnace,
+            title: "Furnace".into(),
+            slots: vec![model.inventory_slots[0]; 39],
+            carried: model.inventory_slots[0],
+            furnace_data: [100, 600, 30, 60],
+            cursor_px: [r0[0] + 4.0, r0[1] + 4.0],
+            hovered_slot: Some(0),
+        };
+        let cverts = build_full_ui_vertices(&model);
+        assert!(cverts.len() > 2400);
+        assert_eq!(cverts.len() % 6, 0);
     }
 }

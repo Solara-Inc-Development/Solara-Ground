@@ -1,11 +1,11 @@
 # FEATURES.md — Solara-Ground Feature Matrix
 
 > **Target Minecraft Version:** Java Edition **`26.3`** (*Wilderness Bound*, Protocol **`777`**)  
-> **Current Baseline:** `Phase 11 Complete`
+> **Current Baseline:** `Phase 12 Complete`
 
 ---
 
-## 1. Implemented & Verified Features (`Phases 0–11`)
+## 1. Implemented & Verified Features (`Phases 0–12`)
 
 ### Protocol, Authentication & Asset Safety
 - [x] Connects to standard MC `26.3` (`777`) servers (Vanilla, Paper, Purpur, Velocity/BungeeCord, `Solara-Sky`)
@@ -33,13 +33,14 @@
 - [x] Clean-room `5x7` ASCII pixel-font HUD (`10` Hearts, `10` Silver Armor icons, `10` Hunger icons, green XP bar + level counter, `9`-slot hotbar with stack counts, crosshair & F3-lite telemetry)
 - [x] Top-right Status Potion Effect badges with countdown timers, `Speed` (`1.20x`) movement boost & `Night Vision` bright night shader
 - [x] Interactive `E` `36`-slot Inventory + `[X]` hotbar equip + `[1..9]` one-press Survival Quick-Crafting
+- [x] **Phase 12 Interactive Mouse Container GUIs:** Decodes `s2c::OPEN_SCREEN` (`0x3C`), `CONTAINER_SET_CONTENT` (`0x12`), `CONTAINER_SET_SLOT` (`0x14`), `CONTAINER_SET_DATA` (`0x13`), and `CONTAINER_CLOSE` (`0x11`); renders interactive pixel-art slots, tooltips, Furnace flame/cook progress bars, and floating cursor stacks for `3x3` Crafting Table, `27`/`54`-slot Chest/Double Chest, Furnace, Smoker, and Blast Furnace, sending `c2s::CONTAINER_CLICK` (`0x12`) (`PICKUP`, `QUICK_MOVE`, `PICKUP_ALL` double-click, `QUICK_CRAFT` drag-split, `THROW`, `SWAP`) and `c2s::CONTAINER_CLOSE` (`0x13`)
 - [x] Live `T`/`/` Chat & Command typing bar with `Tab` server auto-completion, Death/Respawn overlay (`R`), `Esc` Pause menu & `16`-bit RIFF/WAVE spatial audio (`ground-audio`)
 
 ---
 
 ## 2. Partially Implemented Mechanics (Scoped for Upcoming Phases)
 
-- **Container GUIs:** Currently uses the keyboard-driven `E` overlay; full mouse drag/drop `OPEN_SCREEN` / `CONTAINER_CLICK` screens arrive in **Phase 12**.
+- **Container GUIs:** Interactive mouse drag/drop, shift-click, drag-split, and `OPEN_SCREEN` / `CONTAINER_CLICK` screens for Crafting Table, Chest/Double Chest, and Furnace/Smoker/Blast Furnace are active; a Recipe Book sidebar arrives in **Phase 13**.
 - **Block Geometry:** Non-cube blocks currently use tinted voxel cells; full JSON `models/block/*.json` non-cube meshes, texture atlas and smooth lighting arrive in **Phase 14**.
 
 ---
