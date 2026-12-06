@@ -776,13 +776,23 @@ pub fn encode_use_item_on(
     face_direction: i32,
     sequence: i32,
 ) -> Vec<u8> {
+    encode_use_item_on_cursor(block_pos, face_direction, [0.5, 0.5, 0.5], sequence)
+}
+
+/// Encodes `ServerboundUseItemOnPacket` with sub-block `cursor` coordinates (`0.0..=1.0` inside `block_pos`).
+pub fn encode_use_item_on_cursor(
+    block_pos: (i32, i32, i32),
+    face_direction: i32,
+    cursor: [f32; 3],
+    sequence: i32,
+) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(32);
     w.write_varint(0); // InteractionHand::MAIN_HAND
     w.write_block_pos(block_pos.0, block_pos.1, block_pos.2);
     w.write_varint(face_direction);
-    w.write_f32(0.5);
-    w.write_f32(0.5);
-    w.write_f32(0.5);
+    w.write_f32(cursor[0].clamp(0.0, 1.0));
+    w.write_f32(cursor[1].clamp(0.0, 1.0));
+    w.write_f32(cursor[2].clamp(0.0, 1.0));
     w.write_bool(false); // inside
     w.write_bool(false); // worldBorderHit
     w.write_varint(sequence);

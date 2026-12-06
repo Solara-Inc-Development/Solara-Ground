@@ -90,12 +90,34 @@ impl ClientWorldMap {
         if generated_blocks::is_air_state(st) || st == generated_blocks::default_state::WATER {
             return false;
         }
-        // Open oak_door (states 7243..=7306 where open=true has even (st-7243)/2) is passable!
-        if (7243..=7306).contains(&st) && (((st - 7243) / 2) & 1) == 0 {
+        let Some(b) = generated_blocks::block_by_state_id(st) else {
+            return true;
+        };
+        let bare = b.name.strip_prefix("minecraft:").unwrap_or(b.name);
+        if matches!(
+            bare,
+            "ladder"
+                | "torch"
+                | "wall_torch"
+                | "soul_torch"
+                | "soul_wall_torch"
+                | "redstone_torch"
+                | "redstone_wall_torch"
+                | "short_grass"
+                | "tall_grass"
+                | "fern"
+                | "large_fern"
+                | "dead_bush"
+                | "dandelion"
+                | "poppy"
+                | "vine"
+        ) {
             return false;
         }
-        if let Some(b) = generated_blocks::block_by_state_id(st)
-            && matches!(b.name, "minecraft:ladder" | "minecraft:torch")
+        if ((bare.ends_with("_door") && !bare.ends_with("_trapdoor"))
+            || bare.ends_with("_trapdoor")
+            || bare.ends_with("_fence_gate"))
+            && generated_blocks::state_property(st, "open") == Some("true")
         {
             return false;
         }
@@ -402,11 +424,12 @@ impl PlayerBody {
 ///
 /// `face_direction` uses Minecraft's protocol `Direction` IDs:
 /// `0 = Down (-Y), 1 = Up (+Y), 2 = North (-Z), 3 = South (+Z), 4 = West (-X), 5 = East (+X)`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VoxelRayHit {
     pub block_pos: (i32, i32, i32),
     pub adjacent_pos: (i32, i32, i32),
     pub face_direction: i32,
+    pub hit_cursor: [f32; 3],
 }
 
 /// Performs an exact 3D Amanatides-Woo voxel traversal up to `max_dist` blocks.
@@ -476,10 +499,14 @@ pub fn raycast_blocks(
 
     while t <= max_dist {
         if world.is_raycast_target(x, y, z) {
+            let hx = ((origin[0] + dx * t) - x as f64).clamp(0.0, 1.0) as f32;
+            let hy = ((origin[1] + dy * t) - y as f64).clamp(0.0, 1.0) as f32;
+            let hz = ((origin[2] + dz * t) - z as f64).clamp(0.0, 1.0) as f32;
             return Some(VoxelRayHit {
                 block_pos: (x, y, z),
                 adjacent_pos: prev,
                 face_direction: last_face,
+                hit_cursor: [hx, hy, hz],
             });
         }
         prev = (x, y, z);

@@ -1,6 +1,6 @@
 # PHASES.md — Solara-Ground Development Phases (`Phase 0` – `Phase 45`)
 
-> **Overall Progress:** `14 / 46` Phases (`Phases 0–13` Complete; `Phases 14–45` Planned)  
+> **Overall Progress:** `15 / 46` Phases (`Phases 0–14` Complete; `Phases 15–45` Planned)  
 > **Structure:** `7` Stages (`Stage 0` – `Stage 6`) — **Playable-First**: Stage 1 delivers a fully playable client before later stages add more content.  
 > **Target:** Complete, optimized Vanilla Minecraft: Java Edition `26.3` (`777`) client
 
@@ -28,9 +28,9 @@
 | :--- | :--- | :--- |
 | **Phase 11** | Block-Hardness Mining Timer, `0..9` Crack Overlay, Durability Bars & `Shift` Sneak Ledge-Guard | **Completed** (`bea95e7`) |
 | **Phase 12** | Interactive Mouse Container GUIs (`OPEN_SCREEN` / `CONTAINER_CLICK` drag-drop, split, shift-click, tooltips) | **Completed** (`44c4738`) |
-| **Phase 13** | Recipe Book Sidebar (search, craftable filter, one-click auto-fill) | **Completed** (Local Phase 13) |
-| **Phase 14** | Runtime JSON `blockstates`/`models` Mesher, Stitched Texture Atlas, Biome Tinting & Smooth Lighting (AO) | Planned (next, on approval) |
-| **Phase 15** | Sloped Flowing Water/Lava Mesher, Underwater Fog, Oxygen HUD, Fire Overlay & Buckets | Planned |
+| **Phase 13** | Recipe Book Sidebar (search, craftable filter, one-click auto-fill) | **Completed** (`0612982`) |
+| **Phase 14** | Runtime JSON `blockstates`/`models` Mesher, Stitched Texture Atlas, Biome Tinting & Smooth Lighting (AO) | **Completed** |
+| **Phase 15** | Sloped Flowing Water/Lava Mesher, Underwater Fog, Oxygen HUD, Fire Overlay & Buckets | Planned (next, on approval) |
 | **Phase 16** | Pure-Rust `.ogg` Streaming 3D Audio (`sounds.json`) & `64x64` Player Skins/Capes | Planned |
 | **Phase 17** | Title Screen (Singleplayer via local server + Multiplayer server list), Options/Keybinds Menu & `F3` Debug Screen | Planned |
 | **Phase 18** | Enchanting, Anvil & Grindstone Screens, Enchanted Glint Shader, XP Orbs, Crop Stages & Baby Mob Models | Planned |

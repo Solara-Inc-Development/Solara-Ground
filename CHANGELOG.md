@@ -4,7 +4,17 @@ All notable milestones, architectural additions, and verified changes in `Solara
 
 ---
 
-## [Phase 13 — Interactive Recipe Book Sidebar & `PLACE_RECIPE` Auto-Fill] — 2026-12-02
+## [Phase 14 — Runtime JSON `blockstates`/`models` Mesher, Stitched `.mcmeta` Atlas, Biome Tinting & Smooth Lighting (AO)] — 2026-12-06
+### Added
+- Extended `tools/mc-codegen` and `crates/ground-world/src/generated_blocks.rs` with `117` deduplicated alphabetical `PROPERTY_SCHEMAS` across all `1,286` blocks (`35,723` states) plus zero-allocation `state_property`, `state_properties_buf`, and `with_state_property`.
+- Added `crates/ground-world/src/block_models.rs` (`BlockModelRegistry`, `StateVisual`) loading `assets/minecraft/blockstates/*.json` (`variants`, `multipart` `AND`/`OR`, weighted selectors, `x`/`y` rotations, `uvlock`) and `models/block/*.json` (parent inheritance, cuboids, `-45..+45°` axis rotations, UVs, `cullface`, `tintindex`) at runtime from `--assets-dir`, with clean-room procedural non-cube geometry fallback (stairs, slabs, fences, walls, panes, doors, trapdoors, standing/wall torches, hanging/standing lanterns, single/double chests, beds, ladders).
+- Upgraded `crates/ground-world/src/assets.rs` with a stitched `256 x H` 2D `BlockTextureAtlas` (up to `2,048` `16x16` block tiles), multi-frame `.png.mcmeta` animation parser & tick scheduler (`step_animations`), and `BiomeColormaps` (`colormap/{grass,foliage}.png` + MC `26.3` `0..66` biome table + `4x4x4` chunk biome decoding).
+- Upgraded `crates/ground-world/src/mesh.rs`, `crates/ground-render/src/voxel.wgsl`, and `crates/ground-render/src/lib.rs` to a `16`-byte cache-line-aligned `PackedVoxelVertex` (`Uint32x4`) dual-path 2D greedy full-cube + non-cube model mesher with 4-sample per-vertex smooth lighting, anisotropic corner AO, `textureLoad` stitched 2D atlas sampling, and live `TexelCopyTextureInfo` animated tile updates.
+- Added sub-block DDA `hit_cursor` (`[f32; 3]`) in `ground-world/src/physics.rs` and `encode_use_item_on_cursor` in `ground-protocol/src/config_play.rs`, expanding automated tests to **`31/31`** passing (`0` warnings across default & `--all-features`) + live Phase 14 E2E verification.
+
+---
+
+## [Phase 13 — Interactive Recipe Book Sidebar & `PLACE_RECIPE` Auto-Fill] — 2026-12-02 (`0612982`)
 ### Added
 - Added MC `26.3` (`777`) Recipe Book protocol codecs in `ground-protocol/src/config_play.rs`: `encode_place_recipe`, `encode_recipe_book_change_settings`, `encode_recipe_book_seen_recipe`, `read_slot_display`, `read_recipe_display`, and `PlayServerEvent::{RecipeBookSettings, RecipeBookAdd, RecipeBookRemove, PlaceGhostRecipe}` plus round-trip unit tests.
 - Added `RecipeBookModel`, `RecipeBookEntryUi`, `RecipeBookHitAction`, `[RB]` toggle button, sidebar layout (search box, craftable toggle, 5 category tabs, `4x5` paginated recipe grid, ghost slot overlays) and hit-testing in `ground-ui/src/hud_layout.rs`.

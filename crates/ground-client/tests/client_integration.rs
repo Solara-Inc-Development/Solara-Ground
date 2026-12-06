@@ -102,4 +102,16 @@ fn cross_crate_client_data_ui_audio_particles_and_greedy_mesher_integration() {
     };
     let ui = build_full_ui_vertices(&hud);
     assert!(ui.len() > 1000);
+
+    // Phase 14: Stitched 2D block atlas, non-cube models, and per-vertex smooth AO meshing
+    let atlas = ground_world::assets::BlockTextureAtlas::default();
+    assert_eq!(atlas.width, 256);
+    let lantern_hanging = ground_world::generated_blocks::with_state_property(
+        ground_world::generated_blocks::default_state_by_name("lantern").unwrap(),
+        "hanging",
+        "true",
+    )
+    .unwrap();
+    sec.set(8, 2, 8, lantern_hanging);
+    assert!(mesh_section(&sec).quad_count() >= 18);
 }

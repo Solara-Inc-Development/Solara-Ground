@@ -8,9 +8,9 @@ This document records key technical decisions and the engineering reasoning behi
 - **Decision:** Build `Solara-Ground` directly on `wgpu` (Vulkan on Linux/Windows, DirectX 12 on Windows) and `winit` in native Rust (`edition = "2024"`, `rust-version = "1.88"`) with WGSL shaders.
 - **Reasoning:** Avoids JVM garbage-collection stutters and legacy OpenGL driver bottlenecks while delivering predictable frame pacing and low RAM/VRAM consumption.
 
-## ADR-002: Tightly Packed `8`-Byte Voxel Vertices + 2D Greedy Meshing
-- **Decision:** Pack voxel position, face normal, greedy quad dimensions, texture/color index, and `4`-bit Sky + Block light into `8` bytes per vertex, merged across coplanar `16x16` slices on `rayon` worker threads.
-- **Reasoning:** Cuts vertex memory bandwidth by `4x–8x` compared to naive `32–48` byte float vertex layouts and dramatically reduces rendered quad counts.
+## ADR-002: Cache-Line-Aligned `16`-Byte Smooth-AO Voxel Vertices + Dual-Path Greedy/Model Meshing
+- **Decision (Updated Phase 14):** Pack `1/1024`-block sub-millimeter position (`3 x 16b`), `11`-bit stitched atlas `tile_id` (`0..2047`), greedy wrap flag, `0.5`-texel `(u, v)`, 4-sample smooth Sky + Block light sums (`0..60`), corner AO (`0..3`), directional shade (`0..3`), and `RGBA8` biome tint into `16` bytes (`4 x u32`, `1` quad = `64` bytes = `1` cache line). Keep fast 2D Greedy Meshing for full cubes alongside a non-cube quad emitter for `blockstates`/`models` JSON shapes.
+- **Reasoning:** Supports rotated non-cube JSON models (stairs, fences, torches, lanterns), `2,048` stitched block textures without array-layer limits, and per-vertex smooth lighting + anisotropic AO inside the single-VBO GPU Mega-Buffer with zero extra draw calls.
 
 ## ADR-003: Single-VBO GPU Mega-Buffer + `multi_draw_indexed_indirect`
 - **Decision:** Store active chunk meshes inside a sub-allocated single GPU Mega-Buffer and batch visible chunk draws using camera frustum culling and indirect draw commands.

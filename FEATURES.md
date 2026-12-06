@@ -1,11 +1,11 @@
 # FEATURES.md — Solara-Ground Feature Matrix
 
 > **Target Minecraft Version:** Java Edition **`26.3`** (*Wilderness Bound*, Protocol **`777`**)  
-> **Current Baseline:** `Phase 13 Complete`
+> **Current Baseline:** `Phase 14 Complete`
 
 ---
 
-## 1. Implemented & Verified Features (`Phases 0–13`)
+## 1. Implemented & Verified Features (`Phases 0–14`)
 
 ### Protocol, Authentication & Asset Safety
 - [x] Connects to standard MC `26.3` (`777`) servers (Vanilla, Paper, Purpur, Velocity/BungeeCord, `Solara-Sky`)
@@ -15,7 +15,7 @@
 - [x] Runtime local Mojang `16x16` PNG texture resolver (`--assets-dir`) + clean-room procedural color fallback
 
 ### Voxel GPU Renderer, Sky & Lighting
-- [x] Multithreaded `rayon` `24`-section chunk decoding + 2D Greedy Mesher (`8`-byte `VoxelVertex`)
+- [x] **Phase 14 Runtime JSON Block Models, Stitched `.mcmeta` Atlas, Biome Tinting & Smooth Lighting (AO):** Loads `assets/minecraft/blockstates/*.json` (`variants` + `multipart` `AND`/`OR` + weighted lists + `x`/`y`/`uvlock`) and `models/block/*.json` (parent inheritance, cuboids, `-45..+45°` axis rotations, UVs, `cullface`, `tintindex`) from `--assets-dir` with full procedural non-cube fallback (stairs, slabs, fences, walls, panes, doors, trapdoors, standing/wall torches, hanging/standing lanterns, single/double chests, beds, ladders); stitches up to `2,048` `16x16` block PNGs into a `256 x H` 2D `BlockTextureAtlas` with live `.png.mcmeta` frame animation updates; samples `grass.png`/`foliage.png`/water `BiomeColormaps` from `4x4x4` chunk biomes; and renders dual-path 2D greedy full-cube + non-cube meshes with 4-sample per-vertex smooth lighting & anisotropic corner AO (`16`-byte `PackedVoxelVertex` + `voxel.wgsl`) plus sub-block DDA `hit_cursor` in `c2s::USE_ITEM_ON`
 - [x] Single-VBO GPU `Mega-Buffer` + camera frustum culling + `multi_draw_indexed_indirect`
 - [x] Dynamic Overworld Day / Sunset / Night sky, horizon fog & sunlight transitions (`26.3` `WorldClock` `SET_TIME`)
 - [x] `4`-bit Sky Light + warm Block Light (`torch`, `glowstone`) + live chunk light updates
@@ -41,12 +41,11 @@
 
 ## 2. Partially Implemented Mechanics (Scoped for Upcoming Phases)
 
-- **Container GUIs:** Interactive mouse drag/drop, shift-click, drag-split, and `OPEN_SCREEN` / `CONTAINER_CLICK` screens for Crafting Table, Chest/Double Chest, and Furnace/Smoker/Blast Furnace are active; a Recipe Book sidebar arrives in **Phase 13**.
-- **Block Geometry:** Non-cube blocks currently use tinted voxel cells; full JSON `models/block/*.json` non-cube meshes, texture atlas and smooth lighting arrive in **Phase 14**.
+- **Fluids:** Water tiles animate via `.mcmeta`/procedural atlas frames and apply biome water tinting; sloped flowing water/lava (`0..7`), underwater fog, `10` air bubbles HUD, fire overlay, and buckets arrive in **Phase 15**.
 
 ---
 
-## 3. Planned Features (`Phases 11–45`)
+## 3. Planned Features (`Phases 15–45`)
 
 See [PHASES.md](./PHASES.md) and [ROADMAP.md](./ROADMAP.md) for the complete `35`-phase, 6-stage plan to reach **100% Vanilla `26.3` client parity** and extreme Rust/GPU optimization. **Stage 1 (`Phases 11–18`)** makes the client fully playable first: mining & durability, mouse container screens, recipe book, real block models + smooth lighting, fluids, `.ogg` audio & skins, title screen with Singleplayer/Multiplayer, options menu, and enchanting/farming visuals.
 

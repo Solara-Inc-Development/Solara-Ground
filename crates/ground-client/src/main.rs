@@ -14,7 +14,8 @@ use ground_protocol::config_play::{
     encode_move_player_pos_rot, encode_perform_respawn, encode_place_recipe, encode_player_input,
     encode_recipe_book_change_settings, encode_request_command_suggestions,
     encode_set_carried_item, encode_start_destroy_block, encode_stop_destroy_block,
-    encode_swing_arm, encode_use_item_air, encode_use_item_on, read_next_play_event,
+    encode_swing_arm, encode_use_item_air, encode_use_item_on, encode_use_item_on_cursor,
+    read_next_play_event,
 };
 use ground_protocol::generated_packets;
 use ground_render::{
@@ -23,11 +24,12 @@ use ground_render::{
     pack_mega_mesh_batch, run_voxel_window,
 };
 use ground_world::assets::LocalMojangAssets;
-use ground_world::mesh::mesh_chunk_column;
+use ground_world::block_models::BlockModelRegistry;
+use ground_world::mesh::mesh_chunk_column_with_models;
 use ground_world::mining::{ClientMiningTracker, MiningNetworkEvent, MiningTier, MiningTool};
 use ground_world::physics::{ClientWorldMap, PlayerBody, raycast_blocks};
 use ground_world::{
-    ChunkPos, OVERWORLD_MIN_Y, OVERWORLD_SECTIONS, decode_and_mesh_chunks_parallel,
+    ChunkPos, OVERWORLD_MIN_Y, OVERWORLD_SECTIONS, decode_and_mesh_chunks_parallel_with_models,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -179,6 +181,7 @@ const fn map_mining_tier(tier: ClientToolTier) -> MiningTier {
 struct LiveBridgeInit {
     world_map: ClientWorldMap,
     chunk_meshes: HashMap<ChunkPos, Vec<WorldSectionMesh>>,
+    model_registry: BlockModelRegistry,
     initial_entities: Vec<RemoteEntityVisual>,
     initial_inventory: [(u32, u8); 40],
     local_entity_id: i32,
@@ -192,6 +195,7 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
     let LiveBridgeInit {
         mut world_map,
         mut chunk_meshes,
+        model_registry,
         initial_entities,
         initial_inventory,
         local_entity_id,
@@ -417,7 +421,12 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                         next_seq += 1;
                                         let _ = conn.send_packet(
                                             c2s::USE_ITEM_ON,
-                                            &encode_use_item_on(hit.block_pos, hit.face_direction, seq),
+                                            &encode_use_item_on_cursor(
+                                                hit.block_pos,
+                                                hit.face_direction,
+                                                hit.hit_cursor,
+                                                seq,
+                                            ),
                                         ).await;
                                     } else {
                                         sfx.trigger_spatial(SfxEvent::BowShoot, [0.0; 3], [0.0; 3]);
@@ -520,8 +529,13 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                         match ev {
                             PlayServerEvent::LevelChunkWithLight(raw) => {
                                 let batch = vec![raw];
+                                let models_clone = model_registry.clone();
                                 if let Ok(Ok(cols)) = tokio::task::spawn_blocking(move || {
-                                    decode_and_mesh_chunks_parallel(&batch, OVERWORLD_SECTIONS)
+                                    decode_and_mesh_chunks_parallel_with_models(
+                                        &batch,
+                                        OVERWORLD_SECTIONS,
+                                        &models_clone,
+                                    )
                                 }).await {
                                     for col in cols {
                                         let mut ws = Vec::new();
@@ -553,7 +567,8 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                 if let Some((cpos, _)) = world_map.set_block(pos.0, pos.1, pos.2, state_id)
                                     && let Some((_, sections)) = world_map.chunks_iter().find(|&(p, _)| *p == cpos)
                                 {
-                                    let meshes = mesh_chunk_column(sections);
+                                    let meshes =
+                                        mesh_chunk_column_with_models(sections, &model_registry);
                                     let mut ws = Vec::new();
                                     for (sec_idx, mesh) in meshes.into_iter().enumerate() {
                                         if !mesh.is_empty() {
@@ -969,7 +984,11 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
 
     let initial_raw = boot_a.raw_chunk_packets.clone();
     let decoded_initial = tokio::task::spawn_blocking(move || {
-        decode_and_mesh_chunks_parallel(&initial_raw, OVERWORLD_SECTIONS)
+        decode_and_mesh_chunks_parallel_with_models(
+            &initial_raw,
+            OVERWORLD_SECTIONS,
+            ground_world::block_models::default_block_model_registry(),
+        )
     })
     .await
     .context("join multi-core initial chunk decode/mesh")??;
@@ -1608,6 +1627,96 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
         .send_packet(c2s::CONTAINER_CLOSE, &encode_container_close(cid))
         .await?;
 
+    // 9. Phase 14 Block-State Placement & Non-Cube Model Meshing:
+    //    - Place oak_slab -> merge second oak_slab on top face into `type=double`!
+    //    - Place oak_stairs on upper half of side face (`cursor_y = 0.85`, yaw = -90 East) -> `facing=east, half=top`!
+    conn_a
+        .send_packet(c2s::CHAT_COMMAND, &encode_chat_command("clear"))
+        .await?;
+    conn_a
+        .send_packet(c2s::SET_CARRIED_ITEM, &encode_set_carried_item(0))
+        .await?;
+    conn_a
+        .send_packet(c2s::CHAT_COMMAND, &encode_chat_command("give oak_slab 2"))
+        .await?;
+    for _ in 0..1024 {
+        if let PlayServerEvent::SetPlayerInventory {
+            slot: 0,
+            item_id,
+            count: 2,
+            ..
+        } = read_next_play_event(&mut conn_a).await?
+            && item_id == ground_data::generated_items::id::OAK_SLAB
+        {
+            break;
+        }
+    }
+    conn_a
+        .send_packet(c2s::USE_ITEM_ON, &encode_use_item_on((12, -59, 10), 1, 90))
+        .await?;
+    conn_a
+        .send_packet(c2s::USE_ITEM_ON, &encode_use_item_on((12, -58, 10), 1, 91))
+        .await?;
+    let mut saw_double_slab = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::BlockUpdate {
+            pos: (12, -58, 10),
+            state_id,
+        } = read_next_play_event(&mut conn_a).await?
+            && ground_world::generated_blocks::state_property(state_id, "type") == Some("double")
+        {
+            saw_double_slab = true;
+            break;
+        }
+    }
+    if !saw_double_slab {
+        bail!("expected second oak_slab click to merge into type=double");
+    }
+
+    conn_a
+        .send_packet(
+            c2s::MOVE_PLAYER_POS_ROT,
+            &encode_move_player_pos_rot([11.5, -58.0, 10.5], -90.0, 0.0, true),
+        )
+        .await?;
+    conn_a
+        .send_packet(c2s::CHAT_COMMAND, &encode_chat_command("give oak_stairs 1"))
+        .await?;
+    for _ in 0..1024 {
+        if let PlayServerEvent::SetPlayerInventory {
+            slot: 0,
+            item_id,
+            count: 1,
+            ..
+        } = read_next_play_event(&mut conn_a).await?
+            && item_id == ground_data::generated_items::id::OAK_STAIRS
+        {
+            break;
+        }
+    }
+    conn_a
+        .send_packet(
+            c2s::USE_ITEM_ON,
+            &encode_use_item_on_cursor((12, -58, 10), 4, [0.0, 0.85, 0.5], 92),
+        )
+        .await?;
+    let mut placed_top_stair = None;
+    for _ in 0..1024 {
+        if let PlayServerEvent::BlockUpdate {
+            pos: (11, -58, 10),
+            state_id,
+        } = read_next_play_event(&mut conn_a).await?
+            && ground_world::generated_blocks::state_property(state_id, "half") == Some("top")
+            && ground_world::generated_blocks::state_property(state_id, "facing") == Some("east")
+        {
+            placed_top_stair = Some(state_id);
+            break;
+        }
+    }
+    if placed_top_stair.is_none() {
+        bail!("expected oak_stairs with cursor_y=0.85 & yaw=-90 to place facing=east, half=top");
+    }
+
     // Exercise 3D entities (including Chicken/Skeleton/Spider/Creeper/Arrow) + 3D particles/rain + F5 local player + UI
     let mut pw = ground_particles::ParticleWorld::new();
     pw.spawn_block_break([8, -59, 7], [128, 128, 132, 255]);
@@ -1695,10 +1804,10 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
     });
 
     println!(
-        "Phase 12 Playable Survival Smoke OK | Chunks: {} (GreedyQuads: {}, MegaVboKB: {}) | StarterMobs: {} | ContainerWindows+CraftingClick: true | MiningCracks+Durability+SneakPose: true | Effects+BedSleep+Armor+XP+3DArrow+Door: true | BreakParticles+ItemPickup: true | WeatherRain: true | PvP+Respawn: true | EntityParticleTris: {} | PlayableUiVerts: {}",
+        "Phase 14 Playable Survival Smoke OK | Chunks: {} (GreedyQuads: {}, MegaVboKB: {}) | StarterMobs: {} | BlockStatePlacement+DoubleSlab+TopStairs: true | ContainerWindows+RecipeBook: true | MiningCracks+Durability+SneakPose: true | Effects+BedSleep+Armor+XP+3DArrow+Door: true | BreakParticles+ItemPickup: true | WeatherRain: true | PvP+Respawn: true | EntityParticleTris: {} | PlayableUiVerts: {}",
         boot_a.raw_chunk_packets.len(),
         initial_quads,
-        (mega.vertices.len() * 8) / 1024,
+        (mega.vertices.len() * std::mem::size_of::<ground_world::mesh::PackedVoxelVertex>()) / 1024,
         starter_mobs,
         eidx.len() / 3,
         ui_verts.len()
@@ -1735,12 +1844,17 @@ async fn main() -> Result<()> {
 
     let assets = LocalMojangAssets::open(&cli.assets_dir, None)?;
     let atlas = assets.build_block_atlas();
+    let model_registry = BlockModelRegistry::build(&assets, &atlas);
     info!(
         mc_version = ground_protocol::MINECRAFT_VERSION,
         protocol = ground_protocol::PROTOCOL_VERSION,
         worker_threads = ground_world::worker_threads(),
         assets_dir = %assets.root().display(),
+        atlas_tiles = atlas.tile_count,
+        animated_tiles = atlas.animated_sprite_count(),
         mojang_png_tiles = atlas.loaded_mojang_pngs,
+        json_blockstates = model_registry.loaded_json_blockstates,
+        json_models = model_registry.loaded_json_models,
         total_blocks = ground_world::generated_blocks::TOTAL_BLOCKS,
         total_items = ground_data::generated_items::TOTAL_ITEMS,
         total_entities = ground_data::generated_entities::TOTAL_ENTITY_TYPES,
@@ -1804,8 +1918,13 @@ async fn main() -> Result<()> {
         let bootstrap = bootstrap_play_session(&mut conn).await?;
 
         let raw_packets = bootstrap.raw_chunk_packets;
+        let models_for_boot = model_registry.clone();
         let decoded_columns = tokio::task::spawn_blocking(move || {
-            decode_and_mesh_chunks_parallel(&raw_packets, OVERWORLD_SECTIONS)
+            decode_and_mesh_chunks_parallel_with_models(
+                &raw_packets,
+                OVERWORLD_SECTIONS,
+                &models_for_boot,
+            )
         })
         .await
         .context("join multi-core chunk decode & greedy mesh")??;
@@ -1896,6 +2015,7 @@ async fn main() -> Result<()> {
             LiveBridgeInit {
                 world_map,
                 chunk_meshes,
+                model_registry,
                 initial_entities: initial_entities.clone(),
                 initial_inventory: bootstrap.initial_inventory,
                 local_entity_id: bootstrap.join_info.entity_id,

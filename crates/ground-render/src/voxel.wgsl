@@ -8,7 +8,7 @@ struct CameraUniform {
 var<uniform> u_camera: CameraUniform;
 
 @group(0) @binding(1)
-var t_blocks: texture_2d_array<f32>;
+var t_blocks: texture_2d<f32>;
 
 @group(0) @binding(2)
 var s_blocks: sampler;
@@ -17,14 +17,14 @@ var s_blocks: sampler;
 var<storage, read> u_section_origins: array<vec4<f32>>;
 
 struct VertexInput {
-    @location(0) packed: vec2<u32>,
+    @location(0) packed: vec4<u32>,
 };
 
 struct VertexOutput {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) color: vec4<f32>,
     @location(1) uv: vec2<f32>,
-    @location(2) @interpolate(flat) tex_layer: u32,
+    @location(2) @interpolate(flat) tile_meta: u32,
     @location(3) fog_factor: f32,
 };
 
@@ -35,39 +35,40 @@ fn vs_main(
 ) -> VertexOutput {
     let w0 = in.packed.x;
     let w1 = in.packed.y;
+    let w2 = in.packed.z;
+    let w3 = in.packed.w;
 
-    let lx = f32(w0 & 0x1Fu);
-    let ly = f32((w0 >> 5u) & 0x1Fu);
-    let lz = f32((w0 >> 10u) & 0x1Fu);
-    let face = (w0 >> 15u) & 0x07u;
-    let ao_raw = f32((w0 >> 18u) & 0x03u);
-    let blk_light = f32((w0 >> 20u) & 0x0Fu) / 15.0;
-    let sky_light = f32((w0 >> 24u) & 0x0Fu) / 15.0;
-    let tex_layer = (w0 >> 28u) & 0x0Fu;
+    let lx = f32(w0 & 0xFFFFu) / 1024.0 - 4.0;
+    let ly = f32((w0 >> 16u) & 0xFFFFu) / 1024.0 - 4.0;
+    let lz = f32(w1 & 0xFFFFu) / 1024.0 - 4.0;
 
-    let r = f32(w1 & 0xFFu) / 255.0;
-    let g = f32((w1 >> 8u) & 0xFFu) / 255.0;
-    let b = f32((w1 >> 16u) & 0xFFu) / 255.0;
-    let a = f32((w1 >> 24u) & 0xFFu) / 255.0;
+    let tile_id = (w1 >> 16u) & 0x07FFu;
+    let greedy_wrap = (w1 >> 27u) & 0x01u;
+    let ao_raw = f32((w1 >> 28u) & 0x03u);
+    let shade_code = (w1 >> 30u) & 0x03u;
+
+    let u_tex = f32(w2 & 0x03FFu) * 0.5;
+    let v_tex = f32((w2 >> 10u) & 0x03FFu) * 0.5;
+    let sky_light = f32((w2 >> 20u) & 0x3Fu) / 60.0;
+    let blk_light = f32((w2 >> 26u) & 0x3Fu) / 60.0;
+
+    let r = f32(w3 & 0xFFu) / 255.0;
+    let g = f32((w3 >> 8u) & 0xFFu) / 255.0;
+    let b = f32((w3 >> 16u) & 0xFFu) / 255.0;
+    let a = f32((w3 >> 24u) & 0xFFu) / 255.0;
 
     var shade = 1.0;
-    if (face == 2u) {
-        shade = 0.52;
-    } else if (face == 0u || face == 1u) {
-        shade = 0.82;
-    } else if (face == 4u || face == 5u) {
-        shade = 0.70;
+    if (shade_code == 1u) {
+        shade = 0.80;
+    } else if (shade_code == 2u) {
+        shade = 0.62;
+    } else if (shade_code == 3u) {
+        shade = 0.50;
     }
-    let ao = 0.62 + 0.1266 * ao_raw;
-    let sun_mult = clamp(u_camera.sky_fog_sun.w, 0.18, 1.0);
-    let voxel_light = clamp(max(sky_light * sun_mult, blk_light * 0.96), 0.12, 1.0);
 
-    var tile_uv = vec2<f32>(lx, lz);
-    if (face == 0u || face == 1u) {
-        tile_uv = vec2<f32>(lz, 16.0 - ly);
-    } else if (face == 4u || face == 5u) {
-        tile_uv = vec2<f32>(lx, 16.0 - ly);
-    }
+    let ao = 0.52 + 0.16 * ao_raw;
+    let sun_mult = clamp(u_camera.sky_fog_sun.w, 0.18, 1.0);
+    let voxel_light = clamp(max(sky_light * sun_mult, blk_light * 0.96), 0.10, 1.0);
 
     let origin = u_section_origins[section_slot].xyz;
     let world_pos = origin + vec3<f32>(lx, ly, lz);
@@ -77,15 +78,26 @@ fn vs_main(
     var out: VertexOutput;
     out.clip_pos = u_camera.view_proj * vec4<f32>(world_pos, 1.0);
     out.color = vec4<f32>(vec3<f32>(r, g, b) * shade * ao * voxel_light, a);
-    out.uv = tile_uv;
-    out.tex_layer = tex_layer;
+    out.uv = vec2<f32>(u_tex, v_tex);
+    out.tile_meta = tile_id | (greedy_wrap << 15u);
     out.fog_factor = smoothstep(fog_end * 0.62, fog_end, dist);
     return out;
 }
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let texel = textureSample(t_blocks, s_blocks, in.uv, i32(in.tex_layer));
+    let tile_id = in.tile_meta & 0x7FFFu;
+    let greedy_wrap = (in.tile_meta >> 15u) & 1u;
+
+    let tile_ox = i32((tile_id & 15u) * 16u);
+    let tile_oy = i32((tile_id >> 4u) * 16u);
+
+    let ux_i = i32(floor(in.uv.x));
+    let uy_i = i32(floor(in.uv.y));
+    let tx = select(clamp(ux_i, 0, 15), ux_i & 15, greedy_wrap != 0u);
+    let ty = select(clamp(uy_i, 0, 15), uy_i & 15, greedy_wrap != 0u);
+
+    let texel = textureLoad(t_blocks, vec2<i32>(tile_ox + tx, tile_oy + ty), 0);
     let out_alpha = texel.a * in.color.a;
     if (out_alpha < 0.05) {
         discard;

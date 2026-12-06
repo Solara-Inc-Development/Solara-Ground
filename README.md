@@ -2,7 +2,7 @@
 
 An open-source **Minecraft: Java Edition** client written in native Rust (`wgpu` + `winit`), focused on maximum FPS, low input latency, compact memory usage, and zero garbage-collection stutters.
 
-> **Status:** Active development — **Phases 0–10 Complete** across **11 modular crates** (`24/24` automated tests passing on Linux & Windows): MC `26.3` (`777`) online-mode protocol, `rayon` parallel chunk decoding + 2D greedy voxel mesher, single-VBO GPU Mega-Buffer + `multi_draw_indexed_indirect`, `16x16` 2D texture array, 5-biome block colors, water swimming & ladder climbing, interactive open/closed doors & beds, `F5` third-person camera, 8 3D Overworld mobs + 3D flying arrows, 3D block-break particles & rain streaks, Status Potion Effect HUD badges & Night Vision, Armor HUD & XP bar, `E` Inventory/Crafting GUI, `T`/`/` live Chat & Command bar, and WAV/OS spatial audio.
+> **Status:** Active development — **Phases 0–14 Complete** across **11 modular crates** (`31/31` automated tests passing on Linux & Windows): MC `26.3` (`777`) online-mode protocol, runtime JSON `blockstates`/`models` loader + dual-path `rayon` 2D greedy & non-cube voxel mesher (`16`-byte smooth-lit vertices), stitched `.png.mcmeta` 2D texture atlas, `BiomeColormaps` grass/foliage/water tinting, per-vertex Smooth Lighting & Ambient Occlusion (`voxel.wgsl`), single-VBO GPU Mega-Buffer + `multi_draw_indexed_indirect`, interactive mouse Container GUIs (`OPEN_SCREEN` / `CONTAINER_CLICK`) + Recipe Book sidebar (`PLACE_RECIPE`), block-hardness mining cracks (`0..=9`), durability bars & `Shift` sneak ledge-guard, water swimming & ladder climbing, `F5` third-person camera, 8 3D Overworld mobs + 3D flying arrows, 3D particles & rain, Status Potion Effect HUD badges, Armor HUD & XP bar, `T`/`/` live Chat bar, and WAV/OS spatial audio.
 > **Target Minecraft Version:** Java Edition **26.3** (*Wilderness Bound*, protocol **`777`**)
 > **Supported Platforms:** Windows & Linux (Vulkan / DirectX 12)
 
@@ -10,7 +10,7 @@ An open-source **Minecraft: Java Edition** client written in native Rust (`wgpu`
 
 - **100% Standard Java Server Compatibility:** Connects to any standard Java server — Vanilla, Paper, Purpur, Velocity/BungeeCord proxies, or `Solara-Sky`.
 - **Online-Mode Security:** Supports official Mojang/Microsoft online-mode sessions with RSA + AES-128-CFB8 stream encryption (designed for integration with **Solara Launcher**).
-- **Voxel-First `wgpu` Renderer:** Background multithreaded chunk meshing (`rayon`), face culling, tightly packed 8-byte vertices, and camera frustum culling.
+- **Voxel-First `wgpu` Renderer:** Background multithreaded chunk meshing (`rayon`), runtime `blockstates`/`models` JSON geometry, stitched `.mcmeta` 2D texture atlas, per-vertex smooth lighting + AO, and camera frustum culling.
 - **Fast Version Updates:** Built-in `tools/mc-codegen` imports official Mojang data reports (`--reports`) for packet IDs, block states, and registries.
 
 ## Workspace Layout
@@ -19,11 +19,11 @@ An open-source **Minecraft: Java Edition** client written in native Rust (`wgpu`
 - `crates/ground-effects` — Client-side active Status Potion Effects (`Speed`, `Strength`, `Regeneration`, `Resistance`, `Night Vision`) for HUD timers, movement speed scaling & night-vision lighting
 - `crates/ground-progression` — Client-side equipped Armor defense calculator and Player Experience (`SET_EXPERIENCE`) tracker
 - `crates/ground-protocol` — MC `26.3` (`777`) protocol primitives, online-mode session join & AES-128-CFB8 encryption, and Play/Survival client codecs
-- `crates/ground-world` — Bit-packed paletted chunks, `SectionLight`, `rayon` multi-core 2D greedy voxel mesher (`8`-byte vertices), AABB physics, DDA raycaster & `LocalMojangAssets`
-- `crates/ground-ui` — Clean-room `5x7` bitmap pixel font, F3-lite telemetry, 10 Survival Hearts, 10 Hunger icons, 9-slot hotbar, chat feed & `Esc` Pause/Settings menu
+- `crates/ground-world` — Bit-packed paletted chunks + `4x4x4` biomes, `SectionLight`, runtime JSON `blockstates`/`models` loader, stitched `.mcmeta` `BlockTextureAtlas` & `BiomeColormaps`, dual-path 2D greedy + non-cube mesher (`16`-byte smooth-AO vertices), AABB physics & DDA raycaster
+- `crates/ground-ui` — Clean-room `5x7` bitmap pixel font, F3-lite telemetry, Survival Hearts/Armor/Hunger/XP, durability bars, interactive Container GUIs, Recipe Book sidebar, chat feed & `Esc` menu
 - `crates/ground-audio` — Clean-room procedural 16-bit PCM SFX synthesizer & 3D spatial sound attenuation
 - `crates/ground-particles` — Lightweight 3D voxel block-break bursts, combat hit sparks & Overworld falling rain streaks
-- `crates/ground-render` — `wgpu` + `winit` single-VBO Mega-Buffer + `multi_draw_indexed_indirect` renderer, `16x16` 2D texture array, 8 3D Overworld mobs, `F5` third-person camera, 3D particles/rain & FPS mouse-look
+- `crates/ground-render` — `wgpu` + `winit` single-VBO Mega-Buffer + `multi_draw_indexed_indirect` renderer, stitched `.mcmeta` animated 2D block atlas, smooth lighting/AO `voxel.wgsl` shader, `0..=9` crack overlays, 8 3D Overworld mobs, `F5` camera & FPS mouse-look
 - `crates/ground-client` — `solara-ground` client binary (`SessionConfig` with redacted token handling + live multiplayer bridge)
 - `tools/mc-codegen` — Code generator from Mojang official `--reports` JSON
 
@@ -34,7 +34,7 @@ An open-source **Minecraft: Java Edition** client written in native Rust (`wgpu`
 - [PHASES.md](./PHASES.md) — Complete `Phase 0` – `Phase 45` development tracker (7 stages)
 - [ROADMAP.md](./ROADMAP.md) — Long-term 7-stage, playable-first Vanilla `26.3` parity & optimization roadmap
 - [DECISIONS.md](./DECISIONS.md) — Technical Architecture Decision Records (ADRs)
-- [TESTING.md](./TESTING.md) — Build/lint/test commands, `24/24` test breakdown & CI validation
+- [TESTING.md](./TESTING.md) — Build/lint/test commands, `31/31` test breakdown & CI validation
 - [SECURITY.md](./SECURITY.md) — Credential hygiene, packet/asset isolation & disclosure policy
 - [BRANDING.md](./BRANDING.md) — Solara brand guidelines & Mojang EULA compliance
 - [CHANGELOG.md](./CHANGELOG.md) — Chronological milestone & commit history

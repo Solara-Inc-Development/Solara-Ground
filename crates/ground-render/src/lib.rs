@@ -14,9 +14,7 @@ use ground_ui::{
     UiSlotDisplay, UiVertex, build_full_ui_vertices, hit_test_container_slot, hit_test_recipe_book,
     is_inside_container_panel, is_inside_recipe_book_panel,
 };
-use ground_world::assets::{
-    ATLAS_LAYER_COUNT, BlockTextureAtlas, TILE_SIZE, procedural_block_color,
-};
+use ground_world::assets::{BlockTextureAtlas, TILE_SIZE, procedural_block_color};
 use ground_world::generated_blocks;
 use ground_world::mesh::{PackedVoxelVertex, SectionMesh};
 use std::collections::{HashMap, HashSet};
@@ -204,9 +202,9 @@ pub struct LiveRenderBridge {
     pub action_tx: Sender<ClientWindowAction>,
 }
 
-/// Returns the `wgpu` vertex buffer layout matching `PackedVoxelVertex` (8 bytes/vertex).
+/// Returns the `wgpu` vertex buffer layout matching `PackedVoxelVertex` (16 bytes/vertex).
 pub const fn packed_voxel_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
-    const ATTRS: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Uint32x2];
+    const ATTRS: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Uint32x4];
     wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<PackedVoxelVertex>() as wgpu::BufferAddress,
         step_mode: wgpu::VertexStepMode::Vertex,
@@ -1275,8 +1273,12 @@ pub struct VoxelRenderer {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     depth_view: wgpu::TextureView,
+    atlas_cpu: BlockTextureAtlas,
+    atlas_tex: wgpu::Texture,
     atlas_view: wgpu::TextureView,
     atlas_sampler: wgpu::Sampler,
+    anim_tick_accum: f32,
+    anim_tick_counter: u64,
     voxel_global_bgl: wgpu::BindGroupLayout,
     voxel_pipeline: wgpu::RenderPipeline,
     entity_pipeline: wgpu::RenderPipeline,
@@ -1392,11 +1394,11 @@ impl VoxelRenderer {
         let atlas_tex = device.create_texture_with_data(
             &queue,
             &wgpu::TextureDescriptor {
-                label: Some("block-atlas-2d-array"),
+                label: Some("block-stitched-atlas-2d"),
                 size: wgpu::Extent3d {
-                    width: TILE_SIZE,
-                    height: TILE_SIZE,
-                    depth_or_array_layers: ATLAS_LAYER_COUNT,
+                    width: atlas.width,
+                    height: atlas.height,
+                    depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
@@ -1409,8 +1411,8 @@ impl VoxelRenderer {
             &atlas.pixels,
         );
         let atlas_view = atlas_tex.create_view(&wgpu::TextureViewDescriptor {
-            label: Some("block-atlas-view"),
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            label: Some("block-stitched-atlas-view"),
+            dimension: Some(wgpu::TextureViewDimension::D2),
             ..Default::default()
         });
         let atlas_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1442,7 +1444,7 @@ impl VoxelRenderer {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
@@ -1722,8 +1724,12 @@ impl VoxelRenderer {
             queue,
             config,
             depth_view,
+            atlas_cpu: atlas.clone(),
+            atlas_tex,
             atlas_view,
             atlas_sampler,
+            anim_tick_accum: 0.0,
+            anim_tick_counter: 0,
             voxel_global_bgl,
             voxel_pipeline,
             entity_pipeline,
@@ -1888,6 +1894,33 @@ impl VoxelRenderer {
     }
 
     pub fn step_particles(&mut self, dt: f32, camera_pos: Vec3) {
+        self.anim_tick_accum += dt;
+        while self.anim_tick_accum >= 0.05 {
+            self.anim_tick_accum -= 0.05;
+            self.anim_tick_counter = self.anim_tick_counter.wrapping_add(1);
+            for (tile_id, rgba) in self.atlas_cpu.step_animations(self.anim_tick_counter) {
+                let (ox, oy) = BlockTextureAtlas::tile_pixel_origin(tile_id);
+                self.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.atlas_tex,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x: ox, y: oy, z: 0 },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &rgba,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(TILE_SIZE * 4),
+                        rows_per_image: Some(TILE_SIZE),
+                    },
+                    wgpu::Extent3d {
+                        width: TILE_SIZE,
+                        height: TILE_SIZE,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+        }
         let had_active =
             !self.particle_world.particles().is_empty() || self.particle_world.is_raining();
         if had_active {

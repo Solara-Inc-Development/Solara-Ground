@@ -2,6 +2,7 @@
 //! Mojang local asset resolution, and compact greedy voxel meshing.
 
 pub mod assets;
+pub mod block_models;
 pub mod generated_blocks;
 pub mod mesh;
 pub mod mining;
@@ -268,6 +269,7 @@ impl SectionLight {
 pub struct ChunkSection {
     non_air_blocks: u16,
     blocks: PalettedBlocks,
+    biomes: PalettedBlocks,
     sky_light: SectionLight,
     block_light: SectionLight,
 }
@@ -283,6 +285,7 @@ impl ChunkSection {
         Self {
             non_air_blocks: 0,
             blocks: PalettedBlocks::filled(generated_blocks::default_state::AIR),
+            biomes: PalettedBlocks::filled(41), // 41 = minecraft:plains
             sky_light: SectionLight::Uniform(15),
             block_light: SectionLight::Uniform(0),
         }
@@ -304,6 +307,19 @@ impl ChunkSection {
 
     pub fn get(&self, x: usize, y: usize, z: usize) -> u32 {
         self.blocks.get(Self::section_index(x, y, z))
+    }
+
+    /// Samples the `4x4x4` section biome palette (`0..66` in MC `26.3`).
+    #[inline]
+    pub fn biome_id(&self, x: usize, y: usize, z: usize) -> u32 {
+        let bx = (x >> 2) & 3;
+        let by = (y >> 2) & 3;
+        let bz = (z >> 2) & 3;
+        self.biomes.get((by << 4) | (bz << 2) | bx)
+    }
+
+    pub fn set_uniform_biome(&mut self, biome_id: u32) {
+        self.biomes = PalettedBlocks::filled(biome_id);
     }
 
     #[inline]
@@ -359,10 +375,11 @@ impl ChunkSection {
         let non_air_raw = r.read_i16()?;
         let _fluid_raw = r.read_i16()?;
         let blocks = PalettedBlocks::read_network_container(r, SECTION_VOLUME, 8)?;
-        let _biomes = PalettedBlocks::read_network_container(r, 64, 3)?;
+        let biomes = PalettedBlocks::read_network_container(r, 64, 3)?;
         Ok(Self {
             non_air_blocks: non_air_raw.max(0) as u16,
             blocks,
+            biomes,
             sky_light: SectionLight::Uniform(15),
             block_light: SectionLight::Uniform(0),
         })
@@ -466,11 +483,24 @@ pub fn decode_and_mesh_chunks_parallel(
     raw_packets: &[Vec<u8>],
     section_count: usize,
 ) -> ProtocolResult<Vec<DecodedChunkColumn>> {
+    decode_and_mesh_chunks_parallel_with_models(
+        raw_packets,
+        section_count,
+        block_models::default_block_model_registry(),
+    )
+}
+
+/// Decodes and meshes raw `LevelChunkWithLight` packets in parallel using `models` (JSON + stitched atlas).
+pub fn decode_and_mesh_chunks_parallel_with_models(
+    raw_packets: &[Vec<u8>],
+    section_count: usize,
+    models: &block_models::BlockModelRegistry,
+) -> ProtocolResult<Vec<DecodedChunkColumn>> {
     raw_packets
         .par_iter()
         .map(|raw| {
             let (pos, sections) = decode_level_chunk_with_light(raw, section_count)?;
-            let meshes = mesh::mesh_chunk_column(&sections);
+            let meshes = mesh::mesh_chunk_column_with_models(&sections, models);
             Ok(DecodedChunkColumn {
                 pos,
                 sections,
