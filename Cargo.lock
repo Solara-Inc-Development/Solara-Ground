@@ -286,6 +286,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "byteorder"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
+
+[[package]]
 name = "bytes"
 version = "1.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -891,6 +897,12 @@ dependencies = [
 [[package]]
 name = "ground-audio"
 version = "0.1.0-alpha.1"
+dependencies = [
+ "ground-data",
+ "lewton",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "ground-client"
@@ -908,6 +920,7 @@ dependencies = [
  "ground-render",
  "ground-ui",
  "ground-world",
+ "reqwest",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -975,6 +988,7 @@ dependencies = [
  "ground-world",
  "pollster",
  "tracing",
+ "uuid",
  "wgpu",
  "winit",
 ]
@@ -990,12 +1004,15 @@ dependencies = [
 name = "ground-world"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "base64 0.22.1",
  "bytemuck",
  "ground-protocol",
  "png",
  "rayon",
+ "reqwest",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]
@@ -1373,6 +1390,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 dependencies = [
  "spin",
+]
+
+[[package]]
+name = "lewton"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "777b48df9aaab155475a83a7df3070395ea1ac6902f5cd062b8f2b028075c030"
+dependencies = [
+ "byteorder",
+ "ogg",
+ "tinyvec",
 ]
 
 [[package]]
@@ -1900,6 +1928,15 @@ dependencies = [
  "objc2",
  "objc2-core-location",
  "objc2-foundation",
+]
+
+[[package]]
+name = "ogg"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6951b4e8bf21c8193da321bcce9c9dd2e13c858fe078bf9054a288b419ae5d6e"
+dependencies = [
+ "byteorder",
 ]
 
 [[package]]
