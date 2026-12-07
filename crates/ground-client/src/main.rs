@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail};
 use clap::Parser;
 use glam::Vec3;
 use ground_audio::{SfxEvent, SoundTriggerQueue};
+use ground_data::generated_items::id as item_id;
 use ground_data::{ClientToolCategory, ClientToolTier, entity_hitbox, item_tool_spec};
 use ground_protocol::client::{ClientConnection, login_online, ping_server};
 use ground_protocol::config_play::{
@@ -27,7 +28,9 @@ use ground_world::assets::LocalMojangAssets;
 use ground_world::block_models::BlockModelRegistry;
 use ground_world::mesh::mesh_chunk_column_with_models;
 use ground_world::mining::{ClientMiningTracker, MiningNetworkEvent, MiningTier, MiningTool};
-use ground_world::physics::{ClientWorldMap, PlayerBody, raycast_blocks};
+use ground_world::physics::{
+    ClientWorldMap, PlayerBody, raycast_blocks, raycast_blocks_with_fluids,
+};
 use ground_world::{
     ChunkPos, OVERWORLD_MIN_Y, OVERWORLD_SECTIONS, decode_and_mesh_chunks_parallel_with_models,
 };
@@ -232,6 +235,7 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
             let mut next_tab_tx = 100i32;
             let mut last_xp_level = 0i32;
             let mut last_input_flags = 0u8;
+            let mut last_selected_slot = 0usize;
             let mut net_accum = 0.0f64;
             let mut step_accum = 0.0f64;
             let mut drain_tick = tokio::time::interval(std::time::Duration::from_millis(16));
@@ -268,6 +272,10 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                     let effective_eye = if survival_physics {
                                         body.step_with_sneak(&world_map, wish_xz, jump, sneak, dt);
                                         let _ = scene_tx.send(RenderSceneUpdate::SneakState(body.sneaking));
+                                        let _ = scene_tx.send(RenderSceneUpdate::FluidEnv {
+                                            head_in_water: body.head_in_water,
+                                            head_in_lava: body.head_in_lava,
+                                        });
                                         if body.on_ground
                                             && !body.sneaking
                                             && (wish_xz[0].abs() > 0.1 || wish_xz[1].abs() > 0.1)
@@ -292,11 +300,21 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                     } else {
                                         body.sneaking = false;
                                         let _ = scene_tx.send(RenderSceneUpdate::SneakState(false));
+                                        let (ex, ey, ez) = (
+                                            eye_pos[0].floor() as i32,
+                                            eye_pos[1].floor() as i32,
+                                            eye_pos[2].floor() as i32,
+                                        );
+                                        let _ = scene_tx.send(RenderSceneUpdate::FluidEnv {
+                                            head_in_water: world_map.is_water_block(ex, ey, ez),
+                                            head_in_lava: world_map.is_lava_block(ex, ey, ez),
+                                        });
                                         body.feet_pos = [eye_pos[0], eye_pos[1] - 1.62, eye_pos[2]];
                                         body.velocity = [0.0, 0.0, 0.0];
                                         eye_pos
                                     };
 
+                                    last_selected_slot = selected_slot.min(8);
                                     let ray_hit = raycast_blocks(&world_map, effective_eye, look_dir, 6.0);
                                     let target = ray_hit.map(|h| [h.block_pos.0, h.block_pos.1, h.block_pos.2]);
                                     let _ = scene_tx.send(RenderSceneUpdate::TargetBlock(target));
@@ -389,6 +407,7 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                     }
                                 }
                                 Ok(ClientWindowAction::SelectHotbarSlot(slot)) => {
+                                    last_selected_slot = usize::from(slot).min(8);
                                     sfx.trigger_spatial(SfxEvent::UiClick, [0.0; 3], [0.0; 3]);
                                     let _ = conn.send_packet(
                                         c2s::SET_CARRIED_ITEM,
@@ -411,7 +430,8 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                     yaw_deg,
                                     pitch_deg,
                                 }) => {
-                                    if let Some(hit) = raycast_blocks(&world_map, eye_pos, look_dir, 6.0) {
+                                    let hit_fluid_sources = inv_items[last_selected_slot.min(8)] == item_id::BUCKET;
+                                    if let Some(hit) = raycast_blocks_with_fluids(&world_map, eye_pos, look_dir, 6.0, hit_fluid_sources) {
                                         sfx.trigger_spatial(
                                             SfxEvent::BlockPlace,
                                             [eye_pos[0] as f32, eye_pos[1] as f32, eye_pos[2] as f32],
@@ -603,8 +623,19 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                 );
                                 let _ = scene_tx.send(RenderSceneUpdate::Entities(entities.values().copied().collect()));
                             }
-                            PlayServerEvent::EntityPoseFlags { entity_id, sneaking, .. } => {
-                                if let Some(e) = entities.get_mut(&entity_id) {
+                            PlayServerEvent::EntityPoseFlags {
+                                entity_id,
+                                on_fire,
+                                sneaking,
+                                air_supply,
+                                ..
+                            } => {
+                                if entity_id == local_entity_id {
+                                    let _ = scene_tx.send(RenderSceneUpdate::LocalFluidVitals {
+                                        on_fire,
+                                        air_supply: air_supply.unwrap_or(300),
+                                    });
+                                } else if let Some(e) = entities.get_mut(&entity_id) {
                                     e.sneaking = sneaking;
                                     let _ = scene_tx.send(RenderSceneUpdate::Entities(entities.values().copied().collect()));
                                 }
@@ -1717,6 +1748,116 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
         bail!("expected oak_stairs with cursor_y=0.85 & yaw=-90 to place facing=east, half=top");
     }
 
+    // 10. Phase 15 Fluids, Buckets, Cellular Flow & Lava+Water Obsidian Reaction:
+    //     - Place lava_bucket on solid grass (13, -60, 10) -> (13, -59, 10) and water_bucket adjacent (14, -60, 10) -> (14, -59, 10)
+    //     - Verify live server cellular fluid tick turns lava source at (13, -59, 10) into obsidian!
+    conn_a
+        .send_packet(c2s::CHAT_COMMAND, &encode_chat_command("clear"))
+        .await?;
+    conn_a
+        .send_packet(c2s::SET_CARRIED_ITEM, &encode_set_carried_item(0))
+        .await?;
+    conn_a
+        .send_packet(
+            c2s::CHAT_COMMAND,
+            &encode_chat_command("give lava_bucket 1"),
+        )
+        .await?;
+    for _ in 0..1024 {
+        if let PlayServerEvent::SetPlayerInventory {
+            slot: 0,
+            item_id,
+            count: 1,
+            ..
+        } = read_next_play_event(&mut conn_a).await?
+            && item_id == item_id::LAVA_BUCKET
+        {
+            break;
+        }
+    }
+    conn_a
+        .send_packet(c2s::USE_ITEM_ON, &encode_use_item_on((13, -60, 10), 1, 93))
+        .await?;
+    let mut saw_lava_placed = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::BlockUpdate {
+            pos: (13, -59, 10),
+            state_id,
+        } = read_next_play_event(&mut conn_a).await?
+            && ground_world::generated_blocks::block_by_state_id(state_id)
+                .is_some_and(|b| b.name == "minecraft:lava")
+        {
+            saw_lava_placed = true;
+            break;
+        }
+    }
+    if !saw_lava_placed {
+        bail!("expected lava_bucket click to place lava source at (13, -59, 10)");
+    }
+
+    conn_a
+        .send_packet(c2s::CHAT_COMMAND, &encode_chat_command("clear"))
+        .await?;
+    conn_a
+        .send_packet(
+            c2s::CHAT_COMMAND,
+            &encode_chat_command("give water_bucket 1"),
+        )
+        .await?;
+    for _ in 0..1024 {
+        if let PlayServerEvent::SetPlayerInventory {
+            slot: 0,
+            item_id,
+            count: 1,
+            ..
+        } = read_next_play_event(&mut conn_a).await?
+            && item_id == item_id::WATER_BUCKET
+        {
+            break;
+        }
+    }
+    conn_a
+        .send_packet(c2s::USE_ITEM_ON, &encode_use_item_on((14, -60, 10), 1, 94))
+        .await?;
+    let obsidian_id = ground_world::generated_blocks::default_state_by_name("obsidian").unwrap();
+    let mut saw_obsidian = false;
+    for _ in 0..2048 {
+        if let PlayServerEvent::BlockUpdate {
+            pos: (13, -59, 10),
+            state_id,
+        } = read_next_play_event(&mut conn_a).await?
+            && state_id == obsidian_id
+        {
+            saw_obsidian = true;
+            break;
+        }
+    }
+    if !saw_obsidian {
+        bail!("expected water next to lava source at (13, -59, 10) to generate obsidian");
+    }
+
+    // Scoop water source at (14, -59, 10) back up with empty bucket
+    conn_a
+        .send_packet(c2s::USE_ITEM_ON, &encode_use_item_on((14, -59, 10), 1, 95))
+        .await?;
+    let mut refilled_water_bucket = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::SetPlayerInventory {
+            slot: 0,
+            item_id,
+            count: 1,
+            ..
+        } = read_next_play_event(&mut conn_a).await?
+            && item_id == item_id::WATER_BUCKET
+        {
+            refilled_water_bucket = true;
+            break;
+        }
+    }
+    if !refilled_water_bucket {
+        bail!("expected empty bucket click on water source to refill water_bucket");
+    }
+
     // Exercise 3D entities (including Chicken/Skeleton/Spider/Creeper/Arrow) + 3D particles/rain + F5 local player + UI
     let mut pw = ground_particles::ParticleWorld::new();
     pw.spawn_block_break([8, -59, 7], [128, 128, 132, 255]);
@@ -1783,6 +1924,9 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
         selected_slot: 0,
         health: 16.0,
         food: 20,
+        air_supply: 150,
+        head_in_water: true,
+        on_fire: true,
         armor_points: 15,
         xp_level: 3,
         xp_progress: 0.65,
@@ -1799,12 +1943,12 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
             ("SPEED 20S".into(), [92, 212, 250, 245]),
             ("NIGHT VIS 30S".into(), [112, 242, 148, 245]),
         ],
-        chat_lines: vec!["Playable Phase 12 Container Windows & Mouse GUIs verified!".into()],
+        chat_lines: vec!["Playable Phase 15 Fluids, Buckets & Translucent Mesher verified!".into()],
         ..Default::default()
     });
 
     println!(
-        "Phase 14 Playable Survival Smoke OK | Chunks: {} (GreedyQuads: {}, MegaVboKB: {}) | StarterMobs: {} | BlockStatePlacement+DoubleSlab+TopStairs: true | ContainerWindows+RecipeBook: true | MiningCracks+Durability+SneakPose: true | Effects+BedSleep+Armor+XP+3DArrow+Door: true | BreakParticles+ItemPickup: true | WeatherRain: true | PvP+Respawn: true | EntityParticleTris: {} | PlayableUiVerts: {}",
+        "Phase 15 Playable Survival Smoke OK | Chunks: {} (GreedyQuads: {}, MegaVboKB: {}) | StarterMobs: {} | Fluids+Buckets+Obsidian: true | BlockStatePlacement+DoubleSlab+TopStairs: true | ContainerWindows+RecipeBook: true | MiningCracks+Durability+SneakPose: true | Effects+BedSleep+Armor+XP+3DArrow+Door: true | BreakParticles+ItemPickup: true | WeatherRain: true | PvP+Respawn: true | EntityParticleTris: {} | PlayableUiVerts: {}",
         boot_a.raw_chunk_packets.len(),
         initial_quads,
         (mega.vertices.len() * std::mem::size_of::<ground_world::mesh::PackedVoxelVertex>()) / 1024,

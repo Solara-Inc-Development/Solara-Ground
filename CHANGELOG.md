@@ -4,7 +4,17 @@ All notable milestones, architectural additions, and verified changes in `Solara
 
 ---
 
-## [Phase 14 — Runtime JSON `blockstates`/`models` Mesher, Stitched `.mcmeta` Atlas, Biome Tinting & Smooth Lighting (AO)] — 2026-12-06
+## [Phase 15 — Sloped Flowing Fluids, Translucent Pass, Underwater Fog, Oxygen HUD & Buckets] — 2026-12-07
+### Added
+- Added `LAYER_LAVA`, `LAYER_FIRE`, procedural animated lava frames, `fire_0` tile, and `water_still_tile` / `water_flow_tile` / `lava_still_tile` / `lava_flow_tile` helpers in `crates/ground-world/src/assets.rs`.
+- Added `StateVisual::Fluid { is_lava, level }`, `FluidTileIds`, and crossed-plane `fire`/`soul_fire` fallback quads in `crates/ground-world/src/block_models.rs`.
+- Upgraded `crates/ground-world/src/mesh.rs` with Pass 3 Sloped Cellular Fluid Mesher (`fluid_corner_height`, `fluid_flow_vector`, `rotated_fluid_top_uvs`, `waterlogged=true` fluid volume, emissive `lava`/`fire` `15` light, and separated `translucent_vertices`/`translucent_indices`).
+- Added `translucent_pipeline` (`depth_write_enabled: false`, `cull_mode: None`) with per-frame back-to-front section sorting, underwater ocean-blue fog, and in-lava molten-orange fog in `crates/ground-render/src/lib.rs`.
+- Added `10` Oxygen Air Bubbles (`air_supply`), underwater/lava screen tint, and animated on-fire flame screen overlay in `crates/ground-ui/src/hud_layout.rs`, plus `decode_entity_metadata_partial` (`on_fire` + `air_supply`) in `ground-protocol`, fluid-source bucket raycast (`raycast_blocks_with_fluids`), flowing water push, and lava drag/buoyancy in `ground-world/src/physics.rs` (`31/31` tests + all 4 live E2E smoke modes passing).
+
+---
+
+## [Phase 14 — Runtime JSON `blockstates`/`models` Mesher, Stitched `.mcmeta` Atlas, Biome Tinting & Smooth Lighting (AO)] — 2026-12-06 (`b12c695`)
 ### Added
 - Extended `tools/mc-codegen` and `crates/ground-world/src/generated_blocks.rs` with `117` deduplicated alphabetical `PROPERTY_SCHEMAS` across all `1,286` blocks (`35,723` states) plus zero-allocation `state_property`, `state_properties_buf`, and `with_state_property`.
 - Added `crates/ground-world/src/block_models.rs` (`BlockModelRegistry`, `StateVisual`) loading `assets/minecraft/blockstates/*.json` (`variants`, `multipart` `AND`/`OR`, weighted selectors, `x`/`y` rotations, `uvlock`) and `models/block/*.json` (parent inheritance, cuboids, `-45..+45°` axis rotations, UVs, `cullface`, `tintindex`) at runtime from `--assets-dir`, with clean-room procedural non-cube geometry fallback (stairs, slabs, fences, walls, panes, doors, trapdoors, standing/wall torches, hanging/standing lanterns, single/double chests, beds, ladders).

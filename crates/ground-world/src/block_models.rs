@@ -5,11 +5,12 @@
 
 use crate::assets::{
     BiomeColormaps, BlockTextureAtlas, LAYER_BEDROCK, LAYER_CHEST_FRONT, LAYER_COBBLESTONE,
-    LAYER_CRAFTING_TOP, LAYER_DEEPSLATE, LAYER_DIRT, LAYER_FURNACE_FRONT, LAYER_GLASS,
-    LAYER_GLOWSTONE, LAYER_GRASS_SIDE, LAYER_GRASS_TOP, LAYER_LANTERN, LAYER_OAK_DOOR_BOTTOM,
-    LAYER_OAK_DOOR_TOP, LAYER_OAK_LEAVES, LAYER_OAK_LOG_SIDE, LAYER_OAK_LOG_TOP, LAYER_OAK_PLANKS,
-    LAYER_RED_WOOL, LAYER_SAND, LAYER_STONE, LAYER_TINTED_SOLID, LAYER_TORCH, LAYER_WATER,
-    LocalMojangAssets, block_face_material_biome, procedural_block_color,
+    LAYER_CRAFTING_TOP, LAYER_DEEPSLATE, LAYER_DIRT, LAYER_FIRE, LAYER_FURNACE_FRONT, LAYER_GLASS,
+    LAYER_GLOWSTONE, LAYER_GRASS_SIDE, LAYER_GRASS_TOP, LAYER_LANTERN, LAYER_LAVA,
+    LAYER_OAK_DOOR_BOTTOM, LAYER_OAK_DOOR_TOP, LAYER_OAK_LEAVES, LAYER_OAK_LOG_SIDE,
+    LAYER_OAK_LOG_TOP, LAYER_OAK_PLANKS, LAYER_RED_WOOL, LAYER_SAND, LAYER_STONE,
+    LAYER_TINTED_SOLID, LAYER_TORCH, LAYER_WATER, LocalMojangAssets, block_face_material_biome,
+    procedural_block_color,
 };
 use crate::generated_blocks::{
     self, TOTAL_BLOCK_STATES, is_air_state, state_properties_buf, state_property,
@@ -80,10 +81,19 @@ pub struct FullCubeFace {
     pub tint: TintSource,
 }
 
-/// Classification of each of the `35,723` MC `26.3` block states for the dual-path section mesher:
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FluidTileIds {
+    pub water_still: u16,
+    pub water_flow: u16,
+    pub lava_still: u16,
+    pub lava_flow: u16,
+}
+
+/// Classification of each of the `35,723` MC `26.3` block states for the dual-path + fluid section mesher:
 /// - `Air`: skipped
 /// - `FullCube`: fast 2D Greedy Mesher (`opaque` controls whether neighbors cull against it!)
 /// - `CustomModel`: non-cube element quad emitter (stairs, slabs, fences, walls, doors, JSON models, etc.)
+/// - `Fluid`: cellular fluid (`water` / `lava`, `level = 0..=15`) meshed with sloped corner heights
 #[derive(Debug, Clone)]
 pub enum StateVisual {
     Air,
@@ -92,6 +102,10 @@ pub enum StateVisual {
         opaque: bool,
     },
     CustomModel(Arc<Vec<BakedModelQuad>>),
+    Fluid {
+        is_lava: bool,
+        level: u8,
+    },
 }
 
 /// Complete block model & colormap registry indexed directly by `state_id` (`0..TOTAL_BLOCK_STATES`)
@@ -100,6 +114,7 @@ pub enum StateVisual {
 pub struct BlockModelRegistry {
     states: Arc<Vec<StateVisual>>,
     pub colormaps: BiomeColormaps,
+    pub fluid_tiles: FluidTileIds,
     pub loaded_json_blockstates: usize,
     pub loaded_json_models: usize,
 }
@@ -149,6 +164,18 @@ impl BlockModelRegistry {
                 continue;
             }
 
+            if matches!(bare, "water" | "lava") {
+                let is_lava = bare == "lava";
+                for sid in block_range.min_state_id..=block_range.max_state_id {
+                    let level = state_property(sid, "level")
+                        .and_then(|s| s.parse::<u8>().ok())
+                        .unwrap_or(0)
+                        .min(15);
+                    states[sid as usize] = StateVisual::Fluid { is_lava, level };
+                }
+                continue;
+            }
+
             let parsed_bs = assets
                 .read_blockstate_json(bare)
                 .and_then(|s| serde_json::from_str::<RawBlockStateFile>(&s).ok());
@@ -179,6 +206,12 @@ impl BlockModelRegistry {
         Self {
             states: Arc::new(states),
             colormaps,
+            fluid_tiles: FluidTileIds {
+                water_still: atlas.water_still_tile(),
+                water_flow: atlas.water_flow_tile(),
+                lava_still: atlas.lava_still_tile(),
+                lava_flow: atlas.lava_flow_tile(),
+            },
             loaded_json_blockstates,
             loaded_json_models,
         }
@@ -1543,7 +1576,34 @@ fn build_procedural_state_visual(state_id: u32, bare: &str, cmaps: &BiomeColorma
         return StateVisual::CustomModel(Arc::new(q));
     }
 
-    // 12. Ladders (`ladder`)
+    // 12. Ladders (`ladder`) & Fire (`fire`, `soul_fire`)
+    if bare == "fire" || bare == "soul_fire" {
+        let f_tint = if bare == "soul_fire" {
+            TintSource::Fixed([108, 224, 236, 245])
+        } else {
+            TintSource::None
+        };
+        let mut q = Vec::with_capacity(12);
+        push_proc_box(
+            &mut q,
+            [1.5, 0.0, 7.6],
+            [14.5, 16.0, 8.4],
+            u16::from(LAYER_FIRE),
+            u16::from(LAYER_FIRE),
+            f_tint,
+            false,
+        );
+        push_proc_box(
+            &mut q,
+            [7.6, 0.0, 1.5],
+            [8.4, 16.0, 14.5],
+            u16::from(LAYER_FIRE),
+            u16::from(LAYER_FIRE),
+            f_tint,
+            false,
+        );
+        return StateVisual::CustomModel(Arc::new(q));
+    }
     if bare == "ladder" {
         let facing = state_property(state_id, "facing").unwrap_or("north");
         let mut q = Vec::with_capacity(6);
@@ -1595,6 +1655,7 @@ fn build_procedural_state_visual(state_id: u32, bare: &str, cmaps: &BiomeColorma
             }
             s if s.ends_with("_leaves") => (u16::from(LAYER_OAK_LEAVES), TintSource::Foliage),
             "water" => (u16::from(LAYER_WATER), TintSource::Water),
+            "lava" => (u16::from(LAYER_LAVA), TintSource::None),
             "dirt" | "coarse_dirt" => (u16::from(LAYER_DIRT), TintSource::None),
             "stone" | "andesite" => (u16::from(LAYER_STONE), TintSource::None),
             "cobblestone" => (u16::from(LAYER_COBBLESTONE), TintSource::None),

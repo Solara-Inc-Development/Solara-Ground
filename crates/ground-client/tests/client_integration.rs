@@ -114,4 +114,33 @@ fn cross_crate_client_data_ui_audio_particles_and_greedy_mesher_integration() {
     .unwrap();
     sec.set(8, 2, 8, lantern_hanging);
     assert!(mesh_section(&sec).quad_count() >= 18);
+
+    // Phase 15: Sloped water translucent meshing, underwater bubbles & on-fire HUD overlay
+    let water_flow = ground_world::generated_blocks::with_state_property(
+        ground_world::generated_blocks::default_state::WATER,
+        "level",
+        "2",
+    )
+    .unwrap();
+    sec.set(4, 2, 4, water_flow);
+    let fluid_mesh = mesh_section(&sec);
+    assert!(!fluid_mesh.translucent_indices.is_empty());
+
+    let ui_base = build_full_ui_vertices(&HudModel {
+        width: 1280,
+        height: 720,
+        ..Default::default()
+    });
+    let ui_fluid = build_full_ui_vertices(&HudModel {
+        width: 1280,
+        height: 720,
+        head_in_water: true,
+        air_supply: 150,
+        on_fire: true,
+        ..Default::default()
+    });
+    assert!(
+        ui_fluid.len() > ui_base.len(),
+        "fluid overlay + oxygen bubbles + fire flames should add HUD vertices"
+    );
 }

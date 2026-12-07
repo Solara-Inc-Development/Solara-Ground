@@ -172,20 +172,30 @@ impl FaceDir {
     }
 }
 
-/// CPU-side mesh output ready for upload to `wgpu` vertex & index buffers.
+/// CPU-side mesh output ready for upload to `wgpu` opaque & translucent vertex/index buffers.
 #[derive(Debug, Default, Clone)]
 pub struct SectionMesh {
     pub vertices: Vec<PackedVoxelVertex>,
     pub indices: Vec<u32>,
+    pub translucent_vertices: Vec<PackedVoxelVertex>,
+    pub translucent_indices: Vec<u32>,
 }
 
 impl SectionMesh {
     pub fn quad_count(&self) -> usize {
-        self.indices.len() / 6
+        (self.indices.len() + self.translucent_indices.len()) / 6
     }
 
     pub fn is_empty(&self) -> bool {
+        self.indices.is_empty() && self.translucent_indices.is_empty()
+    }
+
+    pub fn opaque_is_empty(&self) -> bool {
         self.indices.is_empty()
+    }
+
+    pub fn translucent_is_empty(&self) -> bool {
+        self.translucent_indices.is_empty()
     }
 }
 
@@ -254,9 +264,10 @@ fn block_emissive_light(state_id: u32) -> u8 {
         return 0;
     };
     match b.name.strip_prefix("minecraft:").unwrap_or(b.name) {
-        "glowstone" | "lantern" | "sea_lantern" | "jack_o_lantern" | "shroomlight" => 15,
+        "glowstone" | "lantern" | "sea_lantern" | "jack_o_lantern" | "shroomlight" | "lava"
+        | "fire" => 15,
         "torch" | "wall_torch" | "end_rod" => 14,
-        "soul_torch" | "soul_wall_torch" | "soul_lantern" => 10,
+        "soul_torch" | "soul_wall_torch" | "soul_lantern" | "soul_fire" => 10,
         "redstone_torch" | "redstone_wall_torch" => 7,
         _ => 0,
     }
@@ -417,6 +428,8 @@ pub fn mesh_section_with_neighbors_and_models(
     let mut mesh = SectionMesh {
         vertices: Vec::with_capacity(256),
         indices: Vec::with_capacity(384),
+        translucent_vertices: Vec::new(),
+        translucent_indices: Vec::new(),
     };
 
     // Pass 1: Fast 2D Greedy Mesher for `StateVisual::FullCube`
@@ -626,7 +639,370 @@ pub fn mesh_section_with_neighbors_and_models(
         }
     }
 
+    // Pass 3: Sloped Cellular Fluid Mesher (`water`, `lava`, and `waterlogged=true` blocks)
+    for y in 0..SECTION_SIDE {
+        for z in 0..SECTION_SIDE {
+            for x in 0..SECTION_SIDE {
+                let state = section.get(x, y, z);
+                let Some((is_lava, level, is_waterlogged)) = fluid_info(models, state) else {
+                    continue;
+                };
+                let biome_id = section.biome_id(x, y, z);
+                let rgba = if is_lava {
+                    [255, 255, 255, 255]
+                } else {
+                    models.colormaps.water_rgba(biome_id)
+                };
+                let emissive = if is_lava { 15u8 } else { 0u8 };
+                let (dst_verts, dst_indices) = if is_lava {
+                    (&mut mesh.vertices, &mut mesh.indices)
+                } else {
+                    (
+                        &mut mesh.translucent_vertices,
+                        &mut mesh.translucent_indices,
+                    )
+                };
+
+                let (xi, yi, zi) = (x as isize, y as isize, z as isize);
+                let above_st = sample_column_block(section, below, above, xi, yi + 1, zi);
+                let above_same =
+                    fluid_info(models, above_st).is_some_and(|(ol, _, _)| ol == is_lava);
+
+                // 4 top corners: [0]=(0,0), [1]=(0,1), [2]=(1,1), [3]=(1,0)
+                let h00 = if is_waterlogged {
+                    if above_same { 1.0 } else { 0.885 }
+                } else {
+                    fluid_corner_height(
+                        section,
+                        below,
+                        above,
+                        models,
+                        (xi, yi, zi),
+                        is_lava,
+                        (0, 0),
+                    )
+                };
+                let h01 = if is_waterlogged {
+                    if above_same { 1.0 } else { 0.885 }
+                } else {
+                    fluid_corner_height(
+                        section,
+                        below,
+                        above,
+                        models,
+                        (xi, yi, zi),
+                        is_lava,
+                        (0, 1),
+                    )
+                };
+                let h11 = if is_waterlogged {
+                    if above_same { 1.0 } else { 0.885 }
+                } else {
+                    fluid_corner_height(
+                        section,
+                        below,
+                        above,
+                        models,
+                        (xi, yi, zi),
+                        is_lava,
+                        (1, 1),
+                    )
+                };
+                let h10 = if is_waterlogged {
+                    if above_same { 1.0 } else { 0.885 }
+                } else {
+                    fluid_corner_height(
+                        section,
+                        below,
+                        above,
+                        models,
+                        (xi, yi, zi),
+                        is_lava,
+                        (1, 0),
+                    )
+                };
+
+                let (flow_x, flow_z) = if is_waterlogged {
+                    (0.0, 0.0)
+                } else {
+                    fluid_flow_vector(section, below, above, models, (xi, yi, zi), is_lava, level)
+                };
+                let is_flowing = flow_x.abs() > 0.01 || flow_z.abs() > 0.01;
+                let top_tile = if is_lava {
+                    if is_flowing {
+                        models.fluid_tiles.lava_flow
+                    } else {
+                        models.fluid_tiles.lava_still
+                    }
+                } else if is_flowing {
+                    models.fluid_tiles.water_flow
+                } else {
+                    models.fluid_tiles.water_still
+                };
+                let side_tile = if is_lava {
+                    models.fluid_tiles.lava_flow
+                } else {
+                    models.fluid_tiles.water_flow
+                };
+
+                let (light_sky, light_blk) = sample_cell_light(section, below, above, xi, yi, zi);
+                let sky_sum = light_sky * 4;
+                let blk_sum = light_blk.max(emissive) * 4;
+                let (fx, fy, fz) = (x as f32, y as f32, z as f32);
+
+                // Top face (`PosY`) unless same fluid is directly above
+                if !above_same {
+                    let top_uvs = if is_flowing {
+                        rotated_fluid_top_uvs(flow_z.atan2(flow_x))
+                    } else {
+                        [[0.0, 0.0], [0.0, 16.0], [16.0, 16.0], [16.0, 0.0]]
+                    };
+                    let base = dst_verts.len() as u32;
+                    let top_pts = [
+                        [fx, fy + h00, fz],
+                        [fx, fy + h01, fz + 1.0],
+                        [fx + 1.0, fy + h11, fz + 1.0],
+                        [fx + 1.0, fy + h10, fz],
+                    ];
+                    for i in 0..4 {
+                        dst_verts.push(PackedVoxelVertex::pack_smooth(
+                            top_pts[i], top_uvs[i], top_tile, false, 3, 0, sky_sum, blk_sum, rgba,
+                        ));
+                    }
+                    dst_indices.extend_from_slice(&[
+                        base,
+                        base + 1,
+                        base + 2,
+                        base,
+                        base + 2,
+                        base + 3,
+                    ]);
+                }
+
+                // Skip side/bottom faces for waterlogged blocks (existing block model supplies sides)
+                if is_waterlogged {
+                    continue;
+                }
+
+                // Bottom face (`NegY`)
+                let below_st = sample_column_block(section, below, above, xi, yi - 1, zi);
+                let below_same =
+                    fluid_info(models, below_st).is_some_and(|(ol, _, _)| ol == is_lava);
+                if !below_same && !models.is_opaque_full_cube(below_st) {
+                    let base = dst_verts.len() as u32;
+                    let bot_pts = [
+                        [fx, fy, fz + 1.0],
+                        [fx, fy, fz],
+                        [fx + 1.0, fy, fz],
+                        [fx + 1.0, fy, fz + 1.0],
+                    ];
+                    let bot_uvs = [[0.0, 16.0], [0.0, 0.0], [16.0, 0.0], [16.0, 16.0]];
+                    for i in 0..4 {
+                        dst_verts.push(PackedVoxelVertex::pack_smooth(
+                            bot_pts[i], bot_uvs[i], side_tile, false, 3, 3, sky_sum, blk_sum, rgba,
+                        ));
+                    }
+                    dst_indices.extend_from_slice(&[
+                        base,
+                        base + 1,
+                        base + 2,
+                        base,
+                        base + 2,
+                        base + 3,
+                    ]);
+                }
+
+                // 4 Side faces matching sloped top corner heights!
+                let side_defs = [
+                    (
+                        (-1isize, 0isize),
+                        2u8,
+                        [
+                            [fx, fy, fz],
+                            [fx, fy, fz + 1.0],
+                            [fx, fy + h01, fz + 1.0],
+                            [fx, fy + h00, fz],
+                        ],
+                        [h01, h00],
+                    ),
+                    (
+                        (1, 0),
+                        2,
+                        [
+                            [fx + 1.0, fy, fz + 1.0],
+                            [fx + 1.0, fy, fz],
+                            [fx + 1.0, fy + h10, fz],
+                            [fx + 1.0, fy + h11, fz + 1.0],
+                        ],
+                        [h10, h11],
+                    ),
+                    (
+                        (0, -1),
+                        1,
+                        [
+                            [fx + 1.0, fy, fz],
+                            [fx, fy, fz],
+                            [fx, fy + h00, fz],
+                            [fx + 1.0, fy + h10, fz],
+                        ],
+                        [h00, h10],
+                    ),
+                    (
+                        (0, 1),
+                        1,
+                        [
+                            [fx, fy, fz + 1.0],
+                            [fx + 1.0, fy, fz + 1.0],
+                            [fx + 1.0, fy + h11, fz + 1.0],
+                            [fx, fy + h01, fz + 1.0],
+                        ],
+                        [h01, h11],
+                    ),
+                ];
+
+                for ((dx, dz), shade_code, pts, top_hs) in side_defs {
+                    let nb_st = sample_column_block(section, below, above, xi + dx, yi, zi + dz);
+                    if fluid_info(models, nb_st).is_some_and(|(ol, _, _)| ol == is_lava)
+                        || models.is_opaque_full_cube(nb_st)
+                    {
+                        continue;
+                    }
+                    let uvs = [
+                        [0.0, 16.0],
+                        [16.0, 16.0],
+                        [16.0, (1.0 - top_hs[1]) * 16.0],
+                        [0.0, (1.0 - top_hs[0]) * 16.0],
+                    ];
+                    let base = dst_verts.len() as u32;
+                    for i in 0..4 {
+                        dst_verts.push(PackedVoxelVertex::pack_smooth(
+                            pts[i], uvs[i], side_tile, false, 3, shade_code, sky_sum, blk_sum, rgba,
+                        ));
+                    }
+                    dst_indices.extend_from_slice(&[
+                        base,
+                        base + 1,
+                        base + 2,
+                        base,
+                        base + 2,
+                        base + 3,
+                    ]);
+                }
+            }
+        }
+    }
+
     mesh
+}
+
+#[inline]
+fn fluid_info(models: &BlockModelRegistry, state_id: u32) -> Option<(bool, u8, bool)> {
+    match models.state_visual(state_id) {
+        StateVisual::Fluid { is_lava, level } => Some((*is_lava, *level, false)),
+        StateVisual::CustomModel(_)
+            if generated_blocks::state_property(state_id, "waterlogged") == Some("true") =>
+        {
+            Some((false, 0, true))
+        }
+        _ => None,
+    }
+}
+
+#[inline]
+fn level_to_height(level: u8) -> f32 {
+    if level == 0 || level >= 8 {
+        8.0 / 9.0
+    } else {
+        (8 - level) as f32 / 9.0
+    }
+}
+
+fn fluid_corner_height(
+    sec: &ChunkSection,
+    below: Option<&ChunkSection>,
+    above: Option<&ChunkSection>,
+    models: &BlockModelRegistry,
+    pos: (isize, isize, isize),
+    target_is_lava: bool,
+    corner: (isize, isize),
+) -> f32 {
+    let mut sum = 0.0f32;
+    let mut count = 0.0f32;
+    for dz in -1..=0isize {
+        for dx in -1..=0isize {
+            let nx = pos.0 + corner.0 + dx;
+            let nz = pos.2 + corner.1 + dz;
+            let above_nb = sample_column_block(sec, below, above, nx, pos.1 + 1, nz);
+            if fluid_info(models, above_nb).is_some_and(|(ol, _, _)| ol == target_is_lava) {
+                return 1.0;
+            }
+            let nb = sample_column_block(sec, below, above, nx, pos.1, nz);
+            if let Some((ol, lvl, _)) = fluid_info(models, nb)
+                && ol == target_is_lava
+            {
+                let h = level_to_height(lvl);
+                if lvl == 0 || lvl >= 8 {
+                    sum += h * 10.0;
+                    count += 10.0;
+                } else {
+                    sum += h;
+                    count += 1.0;
+                }
+            } else if !models.is_opaque_full_cube(nb) {
+                count += 1.0;
+            }
+        }
+    }
+    if count > 0.0 {
+        (sum / count).clamp(0.05, 1.0)
+    } else {
+        8.0 / 9.0
+    }
+}
+
+fn fluid_flow_vector(
+    sec: &ChunkSection,
+    below: Option<&ChunkSection>,
+    above: Option<&ChunkSection>,
+    models: &BlockModelRegistry,
+    pos: (isize, isize, isize),
+    target_is_lava: bool,
+    self_level: u8,
+) -> (f32, f32) {
+    let self_h = level_to_height(self_level);
+    let mut fx = 0.0f32;
+    let mut fz = 0.0f32;
+    for (dx, dz) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
+        let nb = sample_column_block(sec, below, above, pos.0 + dx, pos.1, pos.2 + dz);
+        if let Some((ol, lvl, _)) = fluid_info(models, nb) {
+            if ol == target_is_lava {
+                let diff = self_h - level_to_height(lvl);
+                fx += (dx as f32) * diff;
+                fz += (dz as f32) * diff;
+            }
+        } else if !models.is_opaque_full_cube(nb) {
+            fx += (dx as f32) * self_h * 0.5;
+            fz += (dz as f32) * self_h * 0.5;
+        }
+    }
+    (fx, fz)
+}
+
+fn rotated_fluid_top_uvs(angle_rad: f32) -> [[f32; 2]; 4] {
+    let c = angle_rad.cos();
+    let s = angle_rad.sin();
+    let norm = (c.abs() + s.abs()).max(1.0);
+    let corners = [[-1.0f32, -1.0], [-1.0, 1.0], [1.0, 1.0], [1.0, -1.0]];
+    let mut out = [[0.0f32; 2]; 4];
+    for i in 0..4 {
+        let rx = (corners[i][0] * c - corners[i][1] * s) / norm;
+        let ry = (corners[i][0] * s + corners[i][1] * c) / norm;
+        out[i] = [
+            ((rx + 1.0) * 8.0).clamp(0.0, 16.0),
+            ((ry + 1.0) * 8.0).clamp(0.0, 16.0),
+        ];
+    }
+    out
 }
 
 /// Builds a 2D greedy-merged + non-cube model voxel mesh using the default model registry.
@@ -725,6 +1101,40 @@ mod tests {
         assert!(
             saw_shadowed_ao,
             "expected per-vertex corner AO darkening < 3"
+        );
+    }
+
+    #[test]
+    fn flowing_water_meshes_sloped_translucent_quads_and_lava_glows() {
+        let water_src = generated_blocks::default_state::WATER;
+        let water_flow = generated_blocks::with_state_property(water_src, "level", "3").unwrap();
+        let lava = generated_blocks::default_state_by_name("lava").unwrap();
+
+        let mut sec = ChunkSection::new_air();
+        sec.set(4, 4, 4, water_src);
+        sec.set(5, 4, 4, water_flow);
+        sec.set(8, 4, 4, lava);
+
+        let m = mesh_section(&sec);
+        assert!(
+            !m.translucent_indices.is_empty(),
+            "water should emit into translucent fluid buffer"
+        );
+        // Verify sloped height on flowing water vertex (`y` between 4.0 and 5.0, less than 4.9)
+        let mut heights: Vec<f32> = m
+            .translucent_vertices
+            .iter()
+            .map(|v| (((v.word0 >> 16) & 0xFFFF) as f32) / 1024.0 - 4.0)
+            .collect();
+        heights.sort_by(f32::total_cmp);
+        assert!(
+            heights.iter().any(|&h| h > 4.1 && h < 4.85),
+            "expected sloped flowing water corner height between 4.1 and 4.85, got {heights:?}"
+        );
+        // Verify lava emits into opaque buffer with full block light (blk_sum == 60)
+        assert!(
+            m.vertices.iter().any(|v| ((v.word2 >> 26) & 0x3F) == 60),
+            "lava should emit max block light (sum=60)"
         );
     }
 }

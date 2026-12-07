@@ -17,7 +17,7 @@ pub const TILE_SIZE: u32 = 16;
 pub const TILE_BYTES: usize = (TILE_SIZE as usize) * (TILE_SIZE as usize) * 4; // 1024
 pub const ATLAS_COLUMNS: u32 = 16;
 pub const ATLAS_WIDTH_PX: u32 = ATLAS_COLUMNS * TILE_SIZE; // 256
-pub const BUILTIN_TILE_COUNT: usize = 24;
+pub const BUILTIN_TILE_COUNT: usize = 26;
 pub const ATLAS_LAYER_COUNT: u32 = BUILTIN_TILE_COUNT as u32;
 
 pub const LAYER_GRASS_TOP: u8 = 0;
@@ -44,6 +44,8 @@ pub const LAYER_CHEST_FRONT: u8 = 20;
 pub const LAYER_FURNACE_FRONT: u8 = 21;
 pub const LAYER_CRAFTING_TOP: u8 = 22;
 pub const LAYER_RED_WOOL: u8 = 23;
+pub const LAYER_LAVA: u8 = 24;
+pub const LAYER_FIRE: u8 = 25;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct AssetObjectEntry {
@@ -134,6 +136,36 @@ impl BlockTextureAtlas {
 
     pub fn animated_sprite_count(&self) -> usize {
         self.animations.len()
+    }
+
+    #[inline]
+    pub fn water_still_tile(&self) -> u16 {
+        self.tile_for_texture("water_still")
+            .unwrap_or(u16::from(LAYER_WATER))
+    }
+
+    #[inline]
+    pub fn water_flow_tile(&self) -> u16 {
+        self.tile_for_texture("water_flow")
+            .unwrap_or_else(|| self.water_still_tile())
+    }
+
+    #[inline]
+    pub fn lava_still_tile(&self) -> u16 {
+        self.tile_for_texture("lava_still")
+            .unwrap_or(u16::from(LAYER_LAVA))
+    }
+
+    #[inline]
+    pub fn lava_flow_tile(&self) -> u16 {
+        self.tile_for_texture("lava_flow")
+            .unwrap_or_else(|| self.lava_still_tile())
+    }
+
+    #[inline]
+    pub fn fire_tile(&self) -> u16 {
+        self.tile_for_texture("fire_0")
+            .unwrap_or(u16::from(LAYER_FIRE))
     }
 
     /// Pixel origin `(px_x, px_y)` of `tile_id` inside the stitched `256 x height` 2D texture.
@@ -528,6 +560,8 @@ impl LocalMojangAssets {
             (LAYER_FURNACE_FRONT, Some("furnace_front")),
             (LAYER_CRAFTING_TOP, Some("crafting_table_top")),
             (LAYER_RED_WOOL, Some("red_wool")),
+            (LAYER_LAVA, Some("lava_still")),
+            (LAYER_FIRE, Some("fire_0")),
         ];
 
         let mut tile_list: Vec<[u8; TILE_BYTES]> = Vec::with_capacity(64);
@@ -560,13 +594,22 @@ impl LocalMojangAssets {
             let proc_tile = generate_procedural_tile(layer);
             tile_list.push(proc_tile);
 
-            // Built-in clean-room procedural shimmer animation for water when no Mojang assets exist!
+            // Built-in clean-room procedural shimmer animation for water/lava when no Mojang assets exist!
             if layer == LAYER_WATER {
                 let f1 = generate_procedural_water_frame(1);
                 let f2 = generate_procedural_water_frame(2);
                 let f3 = generate_procedural_water_frame(3);
                 let frames = vec![proc_tile, f1, f2, f3];
                 let meta = default_strip_animation(4, 4);
+                if let Some(anim) = build_animated_sprite(tile_id, frames, &meta) {
+                    animations.push(anim);
+                }
+            } else if layer == LAYER_LAVA {
+                let f1 = generate_procedural_lava_frame(1);
+                let f2 = generate_procedural_lava_frame(2);
+                let f3 = generate_procedural_lava_frame(3);
+                let frames = vec![proc_tile, f1, f2, f3];
+                let meta = default_strip_animation(4, 6);
                 if let Some(anim) = build_animated_sprite(tile_id, frames, &meta) {
                     animations.push(anim);
                 }
@@ -838,12 +881,33 @@ fn generate_procedural_water_frame(phase: usize) -> [u8; TILE_BYTES] {
     out
 }
 
+fn generate_procedural_lava_frame(phase: usize) -> [u8; TILE_BYTES] {
+    let mut out = [0u8; TILE_BYTES];
+    for y in 0..16usize {
+        for x in 0..16usize {
+            let n = pixel_hash(24 * 977 + 31, (x + phase) & 15, (y + phase * 2) & 15);
+            let crust = ((x * 3 + y * 5 + phase * 3) % 11) < 3;
+            let rgba = if crust {
+                [clamp_u8(168 + n / 2), clamp_u8(48 + n / 3), 10, 255]
+            } else {
+                [248, clamp_u8(118 + n), clamp_u8(20 + n.max(0) / 3), 255]
+            };
+            let o = (y * 16 + x) * 4;
+            out[o..o + 4].copy_from_slice(&rgba);
+        }
+    }
+    out
+}
+
 /// Clean-room procedural `16x16` pixel-art voxel texture generator.
 /// Note: `LAYER_GRASS_TOP`, `LAYER_OAK_LEAVES`, and `LAYER_WATER` are neutral grayscale detail
 /// masks so per-vertex `BiomeColormaps` (`tintindex = 0` / water) tint them dynamically by biome!
 pub fn generate_procedural_tile(layer: u8) -> [u8; TILE_BYTES] {
     if layer == LAYER_WATER {
         return generate_procedural_water_frame(0);
+    }
+    if layer == LAYER_LAVA {
+        return generate_procedural_lava_frame(0);
     }
     let mut out = [0u8; TILE_BYTES];
     for y in 0..16usize {
@@ -1053,6 +1117,17 @@ pub fn generate_procedural_tile(layer: u8) -> [u8; TILE_BYTES] {
                     clamp_u8(48 + n / 3),
                     255,
                 ],
+                LAYER_FIRE => {
+                    let h = 15usize.saturating_sub(y);
+                    let tongue = ((x * 5 + y * 2) % 7) + h / 3;
+                    if y < 4 || tongue < 3 {
+                        [0, 0, 0, 0]
+                    } else if y > 11 {
+                        [255, 232, 92, 240]
+                    } else {
+                        [248, clamp_u8(122 + n / 2), 18, 228]
+                    }
+                }
                 _ => {
                     let border = x == 0 || x == 15 || y == 0 || y == 15;
                     let v = if border { 236 } else { clamp_u8(248 + n / 4) };
@@ -1106,6 +1181,8 @@ pub fn block_face_material_biome(
         ),
         "sand" => (u16::from(LAYER_SAND), WHITE),
         "water" => (u16::from(LAYER_WATER), colormaps.water_rgba(biome_id)),
+        "lava" => (u16::from(LAYER_LAVA), WHITE),
+        "fire" | "soul_fire" => (u16::from(LAYER_FIRE), WHITE),
         "glass" => (u16::from(LAYER_GLASS), WHITE),
         "glowstone" => (u16::from(LAYER_GLOWSTONE), WHITE),
         "deepslate" => (u16::from(LAYER_DEEPSLATE), WHITE),
@@ -1178,6 +1255,10 @@ pub fn procedural_block_color(state_id: u32, is_top_face: bool) -> [u8; 4] {
         "snow_block" => [244, 248, 252, 255],
         "ice" => [148, 196, 250, 210],
         "water" => [52, 116, 212, 200],
+        "lava" => [244, 112, 22, 255],
+        "obsidian" => [32, 22, 48, 255],
+        "fire" => [252, 148, 34, 240],
+        "soul_fire" => [72, 218, 242, 240],
         "oak_log" => [109, 85, 50, 255],
         "oak_leaves" => [76, 153, 56, 255],
         "birch_log" => {

@@ -131,6 +131,14 @@ pub enum RenderSceneUpdate {
         duration_ticks: i32,
     },
     MobEffectRemove(u32),
+    FluidEnv {
+        head_in_water: bool,
+        head_in_lava: bool,
+    },
+    LocalFluidVitals {
+        on_fire: bool,
+        air_supply: i32,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -239,10 +247,25 @@ pub struct PackedMegaMesh {
     pub slots: Vec<MegaSectionSlot>,
 }
 
-pub fn pack_mega_mesh_batch(world_sections: &[WorldSectionMesh]) -> PackedMegaMesh {
-    let total_verts: usize = world_sections.iter().map(|s| s.mesh.vertices.len()).sum();
-    let total_indices: usize = world_sections.iter().map(|s| s.mesh.indices.len()).sum();
-    let non_empty = world_sections.iter().filter(|s| !s.mesh.is_empty()).count();
+fn pack_mega_mesh_stream(world_sections: &[WorldSectionMesh], translucent: bool) -> PackedMegaMesh {
+    let mut total_verts = 0usize;
+    let mut total_indices = 0usize;
+    let mut non_empty = 0usize;
+    for s in world_sections {
+        let (v_len, i_len) = if translucent {
+            (
+                s.mesh.translucent_vertices.len(),
+                s.mesh.translucent_indices.len(),
+            )
+        } else {
+            (s.mesh.vertices.len(), s.mesh.indices.len())
+        };
+        if i_len > 0 {
+            total_verts += v_len;
+            total_indices += i_len;
+            non_empty += 1;
+        }
+    }
 
     let mut vertices = Vec::with_capacity(total_verts);
     let mut indices = Vec::with_capacity(total_indices);
@@ -250,16 +273,21 @@ pub fn pack_mega_mesh_batch(world_sections: &[WorldSectionMesh]) -> PackedMegaMe
     let mut slots = Vec::with_capacity(non_empty);
 
     for ws in world_sections {
-        if ws.mesh.is_empty() {
+        let (verts_src, indices_src) = if translucent {
+            (&ws.mesh.translucent_vertices, &ws.mesh.translucent_indices)
+        } else {
+            (&ws.mesh.vertices, &ws.mesh.indices)
+        };
+        if indices_src.is_empty() {
             continue;
         }
         let slot_idx = origins.len() as u32;
         let base_vertex = vertices.len() as i32;
         let first_index = indices.len() as u32;
-        let index_count = ws.mesh.indices.len() as u32;
+        let index_count = indices_src.len() as u32;
 
-        vertices.extend_from_slice(&ws.mesh.vertices);
-        indices.extend_from_slice(&ws.mesh.indices);
+        vertices.extend_from_slice(verts_src);
+        indices.extend_from_slice(indices_src);
         origins.push([ws.origin.x, ws.origin.y, ws.origin.z, 0.0]);
         slots.push(MegaSectionSlot {
             origin: ws.origin,
@@ -283,6 +311,14 @@ pub fn pack_mega_mesh_batch(world_sections: &[WorldSectionMesh]) -> PackedMegaMe
         origins,
         slots,
     }
+}
+
+pub fn pack_mega_mesh_batch(world_sections: &[WorldSectionMesh]) -> PackedMegaMesh {
+    pack_mega_mesh_stream(world_sections, false)
+}
+
+pub fn pack_translucent_mega_mesh_batch(world_sections: &[WorldSectionMesh]) -> PackedMegaMesh {
+    pack_mega_mesh_stream(world_sections, true)
 }
 
 pub fn build_frustum_culled_indirect_cmds(
@@ -1281,10 +1317,12 @@ pub struct VoxelRenderer {
     anim_tick_counter: u64,
     voxel_global_bgl: wgpu::BindGroupLayout,
     voxel_pipeline: wgpu::RenderPipeline,
+    translucent_pipeline: wgpu::RenderPipeline,
     entity_pipeline: wgpu::RenderPipeline,
     hud_pipeline: wgpu::RenderPipeline,
     camera_buf: wgpu::Buffer,
     voxel_global_bg: wgpu::BindGroup,
+    translucent_global_bg: wgpu::BindGroup,
     entity_camera_bg: wgpu::BindGroup,
     supports_mdi: bool,
     mega_vbo: Option<wgpu::Buffer>,
@@ -1293,6 +1331,12 @@ pub struct VoxelRenderer {
     indirect_capacity: usize,
     section_slots: Vec<MegaSectionSlot>,
     visible_cmds: Vec<DrawIndexedIndirectCmd>,
+    translucent_vbo: Option<wgpu::Buffer>,
+    translucent_ibo: Option<wgpu::Buffer>,
+    translucent_indirect_buf: wgpu::Buffer,
+    translucent_indirect_capacity: usize,
+    translucent_slots: Vec<MegaSectionSlot>,
+    visible_translucent_cmds: Vec<DrawIndexedIndirectCmd>,
     last_visible_sections: usize,
     entities_cache: Vec<RemoteEntityVisual>,
     local_player_model: Option<RemoteEntityVisual>,
@@ -1521,6 +1565,29 @@ impl VoxelRenderer {
             ],
         });
 
+        let translucent_global_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("translucent-global-bg"),
+            layout: &voxel_global_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: camera_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&atlas_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&atlas_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: dummy_origins_buf.as_entire_binding(),
+                },
+            ],
+        });
+
         let entity_camera_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("entity-camera-bg"),
             layout: &entity_camera_bgl,
@@ -1533,6 +1600,13 @@ impl VoxelRenderer {
         let indirect_capacity = 4096usize;
         let indirect_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("mega-indirect-draw-buf"),
+            size: (indirect_capacity * std::mem::size_of::<DrawIndexedIndirectCmd>())
+                as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let translucent_indirect_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("translucent-indirect-draw-buf"),
             size: (indirect_capacity * std::mem::size_of::<DrawIndexedIndirectCmd>())
                 as wgpu::BufferAddress,
             usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
@@ -1585,6 +1659,43 @@ impl VoxelRenderer {
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        let translucent_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("translucent-fluid-pipeline"),
+            layout: Some(&voxel_layout),
+            vertex: wgpu::VertexState {
+                module: &voxel_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[packed_voxel_vertex_layout()],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &voxel_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: config.format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                front_face: wgpu::FrontFace::Ccw,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: false,
                 depth_compare: wgpu::CompareFunction::Less,
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
@@ -1696,6 +1807,11 @@ impl VoxelRenderer {
             inventory_slots: inv_slots,
             health: initial_health.0,
             food: initial_health.1,
+            air_supply: 300,
+            head_in_water: false,
+            head_in_lava: false,
+            on_fire: false,
+            anim_phase: 0.0,
             armor_points: progression.total_armor_points(),
             xp_level: progression.xp_level,
             xp_progress: progression.xp_progress,
@@ -1732,10 +1848,12 @@ impl VoxelRenderer {
             anim_tick_counter: 0,
             voxel_global_bgl,
             voxel_pipeline,
+            translucent_pipeline,
             entity_pipeline,
             hud_pipeline,
             camera_buf,
             voxel_global_bg,
+            translucent_global_bg,
             entity_camera_bg,
             supports_mdi,
             mega_vbo: None,
@@ -1744,6 +1862,12 @@ impl VoxelRenderer {
             indirect_capacity,
             section_slots: Vec::new(),
             visible_cmds: Vec::with_capacity(indirect_capacity),
+            translucent_vbo: None,
+            translucent_ibo: None,
+            translucent_indirect_buf,
+            translucent_indirect_capacity: indirect_capacity,
+            translucent_slots: Vec::new(),
+            visible_translucent_cmds: Vec::with_capacity(indirect_capacity),
             last_visible_sections: 0,
             entities_cache: initial_entities.to_vec(),
             local_player_model: None,
@@ -1973,66 +2097,128 @@ impl VoxelRenderer {
         if packed.indices.is_empty() {
             self.mega_vbo = None;
             self.mega_ibo = None;
-            return;
-        }
+        } else {
+            if self.section_slots.len() > self.indirect_capacity {
+                self.indirect_capacity = self.section_slots.len().next_power_of_two();
+                self.indirect_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("mega-indirect-draw-buf"),
+                    size: (self.indirect_capacity * std::mem::size_of::<DrawIndexedIndirectCmd>())
+                        as wgpu::BufferAddress,
+                    usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+            }
 
-        if self.section_slots.len() > self.indirect_capacity {
-            self.indirect_capacity = self.section_slots.len().next_power_of_two();
-            self.indirect_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("mega-indirect-draw-buf"),
-                size: (self.indirect_capacity * std::mem::size_of::<DrawIndexedIndirectCmd>())
-                    as wgpu::BufferAddress,
-                usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-        }
-
-        self.mega_vbo = Some(
-            self.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            self.mega_vbo = Some(self.device.create_buffer_init(
+                &wgpu::util::BufferInitDescriptor {
                     label: Some("mega-voxel-vbo"),
                     contents: bytemuck::cast_slice(&packed.vertices),
                     usage: wgpu::BufferUsages::VERTEX,
-                }),
-        );
-        self.mega_ibo = Some(
-            self.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                },
+            ));
+            self.mega_ibo = Some(self.device.create_buffer_init(
+                &wgpu::util::BufferInitDescriptor {
                     label: Some("mega-voxel-ibo"),
                     contents: bytemuck::cast_slice(&packed.indices),
                     usage: wgpu::BufferUsages::INDEX,
-                }),
-        );
-        let origins_buf = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("mega-section-origins-ssbo"),
-                contents: bytemuck::cast_slice(&packed.origins),
-                usage: wgpu::BufferUsages::STORAGE,
-            });
+                },
+            ));
+            let origins_buf = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("mega-section-origins-ssbo"),
+                    contents: bytemuck::cast_slice(&packed.origins),
+                    usage: wgpu::BufferUsages::STORAGE,
+                });
 
-        self.voxel_global_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("voxel-global-bg"),
-            layout: &self.voxel_global_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.camera_buf.as_entire_binding(),
+            self.voxel_global_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("voxel-global-bg"),
+                layout: &self.voxel_global_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.camera_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&self.atlas_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&self.atlas_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: origins_buf.as_entire_binding(),
+                    },
+                ],
+            });
+        }
+
+        let trans = pack_translucent_mega_mesh_batch(world_sections);
+        self.translucent_slots = trans.slots;
+        if trans.indices.is_empty() {
+            self.translucent_vbo = None;
+            self.translucent_ibo = None;
+        } else {
+            if self.translucent_slots.len() > self.translucent_indirect_capacity {
+                self.translucent_indirect_capacity =
+                    self.translucent_slots.len().next_power_of_two();
+                self.translucent_indirect_buf =
+                    self.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("translucent-indirect-draw-buf"),
+                        size: (self.translucent_indirect_capacity
+                            * std::mem::size_of::<DrawIndexedIndirectCmd>())
+                            as wgpu::BufferAddress,
+                        usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+            }
+            self.translucent_vbo = Some(self.device.create_buffer_init(
+                &wgpu::util::BufferInitDescriptor {
+                    label: Some("translucent-voxel-vbo"),
+                    contents: bytemuck::cast_slice(&trans.vertices),
+                    usage: wgpu::BufferUsages::VERTEX,
                 },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&self.atlas_view),
+            ));
+            self.translucent_ibo = Some(self.device.create_buffer_init(
+                &wgpu::util::BufferInitDescriptor {
+                    label: Some("translucent-voxel-ibo"),
+                    contents: bytemuck::cast_slice(&trans.indices),
+                    usage: wgpu::BufferUsages::INDEX,
                 },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.atlas_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: origins_buf.as_entire_binding(),
-                },
-            ],
-        });
+            ));
+            let trans_origins_buf =
+                self.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("translucent-origins-ssbo"),
+                        contents: bytemuck::cast_slice(&trans.origins),
+                        usage: wgpu::BufferUsages::STORAGE,
+                    });
+            self.translucent_global_bg =
+                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("translucent-global-bg"),
+                    layout: &self.voxel_global_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.camera_buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&self.atlas_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&self.atlas_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: trans_origins_buf.as_entire_binding(),
+                        },
+                    ],
+                });
+        }
     }
 
     pub fn resize(&mut self, new_size: PhysicalSize<u32>) {
@@ -2062,6 +2248,14 @@ impl VoxelRenderer {
             ];
             sun_mult = sun_mult.max(0.88);
         }
+        let mut fog_dist = camera.z_far * 0.65;
+        if self.hud_model.head_in_lava {
+            sky_rgb = [0.64, 0.14, 0.02];
+            fog_dist = 10.0;
+        } else if self.hud_model.head_in_water {
+            sky_rgb = [0.05, 0.20, 0.44];
+            fog_dist = 32.0;
+        }
 
         self.queue.write_buffer(
             &self.camera_buf,
@@ -2072,7 +2266,7 @@ impl VoxelRenderer {
                     camera.position.x,
                     camera.position.y,
                     camera.position.z,
-                    camera.z_far * 0.65,
+                    fog_dist,
                 ],
                 sky_fog_sun: [sky_rgb[0], sky_rgb[1], sky_rgb[2], sun_mult],
             }),
@@ -2081,11 +2275,33 @@ impl VoxelRenderer {
         build_frustum_culled_indirect_cmds(&self.section_slots, &frustum, &mut self.visible_cmds);
         self.last_visible_sections = self.visible_cmds.len();
 
+        // Sort visible translucent fluid sections back-to-front for clean alpha blending!
+        let mut sorted_trans: Vec<(f32, DrawIndexedIndirectCmd)> = self
+            .translucent_slots
+            .iter()
+            .filter(|s| frustum.intersects_aabb(s.origin, s.origin + Vec3::splat(16.0)))
+            .map(|s| {
+                let d2 = (s.origin + Vec3::splat(8.0)).distance_squared(camera.position);
+                (d2, s.cmd)
+            })
+            .collect();
+        sorted_trans.sort_by(|a, b| b.0.total_cmp(&a.0));
+        self.visible_translucent_cmds.clear();
+        self.visible_translucent_cmds
+            .extend(sorted_trans.into_iter().map(|(_, cmd)| cmd));
+
         if self.supports_mdi && !self.visible_cmds.is_empty() {
             self.queue.write_buffer(
                 &self.indirect_buf,
                 0,
                 bytemuck::cast_slice(&self.visible_cmds),
+            );
+        }
+        if self.supports_mdi && !self.visible_translucent_cmds.is_empty() {
+            self.queue.write_buffer(
+                &self.translucent_indirect_buf,
+                0,
+                bytemuck::cast_slice(&self.visible_translucent_cmds),
             );
         }
 
@@ -2161,6 +2377,31 @@ impl VoxelRenderer {
                 rpass.set_vertex_buffer(0, vbo.slice(..));
                 rpass.set_index_buffer(ibo.slice(..), wgpu::IndexFormat::Uint32);
                 rpass.draw_indexed(0..self.entity_index_count, 0, 0..1);
+            }
+
+            if !self.visible_translucent_cmds.is_empty()
+                && let (Some(vbo), Some(ibo)) = (&self.translucent_vbo, &self.translucent_ibo)
+            {
+                rpass.set_pipeline(&self.translucent_pipeline);
+                rpass.set_bind_group(0, &self.translucent_global_bg, &[]);
+                rpass.set_vertex_buffer(0, vbo.slice(..));
+                rpass.set_index_buffer(ibo.slice(..), wgpu::IndexFormat::Uint32);
+
+                if self.supports_mdi {
+                    rpass.multi_draw_indexed_indirect(
+                        &self.translucent_indirect_buf,
+                        0,
+                        self.visible_translucent_cmds.len() as u32,
+                    );
+                } else {
+                    for cmd in &self.visible_translucent_cmds {
+                        rpass.draw_indexed(
+                            cmd.first_index..(cmd.first_index + cmd.index_count),
+                            cmd.base_vertex,
+                            cmd.first_instance..(cmd.first_instance + 1),
+                        );
+                    }
+                }
             }
         }
 
@@ -3303,8 +3544,40 @@ impl ApplicationHandler for VoxelApp {
                                     hud_dirty = true;
                                 }
                             }
+                            RenderSceneUpdate::FluidEnv {
+                                head_in_water,
+                                head_in_lava,
+                            } => {
+                                if let Some(r) = &mut self.renderer
+                                    && (r.hud_model.head_in_water != head_in_water
+                                        || r.hud_model.head_in_lava != head_in_lava)
+                                {
+                                    r.hud_mut().head_in_water = head_in_water;
+                                    r.hud_mut().head_in_lava = head_in_lava;
+                                    hud_dirty = true;
+                                }
+                            }
+                            RenderSceneUpdate::LocalFluidVitals {
+                                on_fire,
+                                air_supply,
+                            } => {
+                                if let Some(r) = &mut self.renderer
+                                    && (r.hud_model.on_fire != on_fire
+                                        || r.hud_model.air_supply != air_supply)
+                                {
+                                    r.hud_mut().on_fire = on_fire;
+                                    r.hud_mut().air_supply = air_supply;
+                                    hud_dirty = true;
+                                }
+                            }
                         }
                     }
+                }
+                if let Some(r) = &mut self.renderer
+                    && r.hud_model.on_fire
+                {
+                    r.hud_mut().anim_phase += dt;
+                    hud_dirty = true;
                 }
                 if unlock_cursor {
                     self.set_cursor_locked(false);

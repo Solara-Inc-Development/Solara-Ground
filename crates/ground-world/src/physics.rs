@@ -87,7 +87,7 @@ impl ClientWorldMap {
     #[inline]
     pub fn is_solid_block(&self, x: i32, y: i32, z: i32) -> bool {
         let st = self.get_block(x, y, z);
-        if generated_blocks::is_air_state(st) || st == generated_blocks::default_state::WATER {
+        if generated_blocks::is_air_state(st) {
             return false;
         }
         let Some(b) = generated_blocks::block_by_state_id(st) else {
@@ -96,7 +96,11 @@ impl ClientWorldMap {
         let bare = b.name.strip_prefix("minecraft:").unwrap_or(b.name);
         if matches!(
             bare,
-            "ladder"
+            "water"
+                | "lava"
+                | "fire"
+                | "soul_fire"
+                | "ladder"
                 | "torch"
                 | "wall_torch"
                 | "soul_torch"
@@ -127,12 +131,72 @@ impl ClientWorldMap {
     #[inline]
     pub fn is_raycast_target(&self, x: i32, y: i32, z: i32) -> bool {
         let st = self.get_block(x, y, z);
-        !generated_blocks::is_air_state(st) && st != generated_blocks::default_state::WATER
+        if generated_blocks::is_air_state(st) {
+            return false;
+        }
+        !matches!(
+            generated_blocks::block_by_state_id(st).map(|b| b.name),
+            Some("minecraft:water" | "minecraft:lava")
+        )
+    }
+
+    #[inline]
+    pub fn is_fluid_source_target(&self, x: i32, y: i32, z: i32) -> bool {
+        let st = self.get_block(x, y, z);
+        if matches!(
+            generated_blocks::block_by_state_id(st).map(|b| b.name),
+            Some("minecraft:water" | "minecraft:lava")
+        ) {
+            return generated_blocks::state_property(st, "level") == Some("0");
+        }
+        generated_blocks::state_property(st, "waterlogged") == Some("true")
     }
 
     #[inline]
     pub fn is_water_block(&self, x: i32, y: i32, z: i32) -> bool {
-        self.get_block(x, y, z) == generated_blocks::default_state::WATER
+        let st = self.get_block(x, y, z);
+        generated_blocks::block_by_state_id(st).is_some_and(|b| b.name == "minecraft:water")
+            || generated_blocks::state_property(st, "waterlogged") == Some("true")
+    }
+
+    #[inline]
+    pub fn is_lava_block(&self, x: i32, y: i32, z: i32) -> bool {
+        let st = self.get_block(x, y, z);
+        generated_blocks::block_by_state_id(st).is_some_and(|b| b.name == "minecraft:lava")
+    }
+
+    #[inline]
+    pub fn water_flow_push(&self, x: i32, y: i32, z: i32) -> [f64; 2] {
+        let st = self.get_block(x, y, z);
+        if !generated_blocks::block_by_state_id(st).is_some_and(|b| b.name == "minecraft:water") {
+            return [0.0, 0.0];
+        }
+        let lvl = generated_blocks::state_property(st, "level")
+            .and_then(|s| s.parse::<i32>().ok())
+            .unwrap_or(0);
+        if lvl == 0 || lvl >= 8 {
+            return [0.0, 0.0];
+        }
+        let mut px = 0.0f64;
+        let mut pz = 0.0f64;
+        for (dx, dz) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
+            let nst = self.get_block(x + dx, y, z + dz);
+            if generated_blocks::block_by_state_id(nst).is_some_and(|b| b.name == "minecraft:water")
+            {
+                let nl = generated_blocks::state_property(nst, "level")
+                    .and_then(|s| s.parse::<i32>().ok())
+                    .unwrap_or(0);
+                let diff = f64::from(nl - lvl);
+                px += f64::from(dx) * diff;
+                pz += f64::from(dz) * diff;
+            }
+        }
+        let mag = (px * px + pz * pz).sqrt();
+        if mag > 0.01 {
+            [px / mag * 1.4, pz / mag * 1.4]
+        } else {
+            [0.0, 0.0]
+        }
     }
 
     #[inline]
@@ -206,6 +270,27 @@ impl Aabb {
         false
     }
 
+    fn intersects_lava(&self, world: &ClientWorldMap) -> bool {
+        const EPS: f64 = 1e-7;
+        let x0 = (self.min_x + EPS).floor() as i32;
+        let x1 = (self.max_x - EPS).floor() as i32;
+        let y0 = (self.min_y + EPS).floor() as i32;
+        let y1 = (self.max_y - EPS).floor() as i32;
+        let z0 = (self.min_z + EPS).floor() as i32;
+        let z1 = (self.max_z - EPS).floor() as i32;
+
+        for y in y0..=y1 {
+            for z in z0..=z1 {
+                for x in x0..=x1 {
+                    if world.is_lava_block(x, y, z) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     fn intersects_ladder(&self, world: &ClientWorldMap) -> bool {
         const EPS: f64 = 1e-7;
         let x0 = (self.min_x + EPS).floor() as i32;
@@ -235,6 +320,9 @@ pub struct PlayerBody {
     pub velocity: [f64; 3],
     pub on_ground: bool,
     pub in_water: bool,
+    pub in_lava: bool,
+    pub head_in_water: bool,
+    pub head_in_lava: bool,
     pub on_ladder: bool,
     pub sneaking: bool,
     pub eye_height: f64,
@@ -247,6 +335,9 @@ impl PlayerBody {
             velocity: [0.0, 0.0, 0.0],
             on_ground: false,
             in_water: false,
+            in_lava: false,
+            head_in_water: false,
+            head_in_lava: false,
             on_ladder: false,
             sneaking: false,
             eye_height: PLAYER_EYE_STAND,
@@ -297,9 +388,18 @@ impl PlayerBody {
 
         let cur_box = Aabb::from_feet_height(self.feet_pos, active_height);
         self.in_water = cur_box.intersects_water(world);
+        self.in_lava = cur_box.intersects_lava(world);
+        let eye = self.eye_pos();
+        let (ex, ey, ez) = (
+            eye[0].floor() as i32,
+            eye[1].floor() as i32,
+            eye[2].floor() as i32,
+        );
+        self.head_in_water = world.is_water_block(ex, ey, ez);
+        self.head_in_lava = world.is_lava_block(ex, ey, ez);
         self.on_ladder = cur_box.intersects_ladder(world);
 
-        let sneak_mult = if self.sneaking && !self.in_water && !self.on_ladder {
+        let sneak_mult = if self.sneaking && !self.in_water && !self.in_lava && !self.on_ladder {
             SNEAK_SPEED_MULT
         } else {
             1.0
@@ -317,9 +417,23 @@ impl PlayerBody {
             } else {
                 self.velocity[1] = -2.0;
             }
+        } else if self.in_lava {
+            self.velocity[0] = eff_wish_x * 0.45;
+            self.velocity[2] = eff_wish_z * 0.45;
+            if jump {
+                self.velocity[1] = 2.2;
+                self.on_ground = false;
+            } else {
+                self.velocity[1] = (self.velocity[1] * 0.55 - 2.4 * dt).max(-1.4);
+            }
         } else if self.in_water {
-            self.velocity[0] = eff_wish_x * 0.72;
-            self.velocity[2] = eff_wish_z * 0.72;
+            let flow = world.water_flow_push(
+                self.feet_pos[0].floor() as i32,
+                self.feet_pos[1].floor() as i32,
+                self.feet_pos[2].floor() as i32,
+            );
+            self.velocity[0] = eff_wish_x * 0.72 + flow[0];
+            self.velocity[2] = eff_wish_z * 0.72 + flow[1];
             if jump {
                 self.velocity[1] = 4.2;
                 self.on_ground = false;
@@ -432,12 +546,23 @@ pub struct VoxelRayHit {
     pub hit_cursor: [f32; 3],
 }
 
-/// Performs an exact 3D Amanatides-Woo voxel traversal up to `max_dist` blocks.
+/// Performs an exact 3D Amanatides-Woo voxel traversal up to `max_dist` blocks (excluding fluids).
 pub fn raycast_blocks(
     world: &ClientWorldMap,
     origin: [f64; 3],
     dir: [f64; 3],
     max_dist: f64,
+) -> Option<VoxelRayHit> {
+    raycast_blocks_with_fluids(world, origin, dir, max_dist, false)
+}
+
+/// Performs an exact 3D Amanatides-Woo voxel traversal, optionally hitting fluid source blocks (for buckets).
+pub fn raycast_blocks_with_fluids(
+    world: &ClientWorldMap,
+    origin: [f64; 3],
+    dir: [f64; 3],
+    max_dist: f64,
+    hit_fluid_sources: bool,
 ) -> Option<VoxelRayHit> {
     let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
     if len < 1e-9 {
@@ -498,7 +623,9 @@ pub fn raycast_blocks(
     let mut t = 0.0;
 
     while t <= max_dist {
-        if world.is_raycast_target(x, y, z) {
+        let hit = world.is_raycast_target(x, y, z)
+            || (hit_fluid_sources && world.is_fluid_source_target(x, y, z));
+        if hit {
             let hx = ((origin[0] + dx * t) - x as f64).clamp(0.0, 1.0) as f32;
             let hy = ((origin[1] + dy * t) - y as f64).clamp(0.0, 1.0) as f32;
             let hz = ((origin[2] + dz * t) - z as f64).clamp(0.0, 1.0) as f32;
@@ -647,5 +774,36 @@ mod tests {
             body.step_with_sneak(&world, [4.317, 0.0], false, false, 0.05);
         }
         assert!(body.feet_pos[1] < -59.2);
+    }
+
+    #[test]
+    fn fluid_source_raycast_and_submersion_detection_work() {
+        let mut world = flat_test_world();
+        let water_src = generated_blocks::default_state::WATER;
+        let water_flow = generated_blocks::with_state_property(water_src, "level", "3").unwrap();
+        world.set_block(2, -59, 2, water_src);
+        world.set_block(2, -58, 2, water_src);
+        world.set_block(3, -59, 2, water_flow);
+
+        // Normal raycast passes through water and hits stone floor below
+        let normal_hit = raycast_blocks(&world, [2.5, -56.5, 2.5], [0.0, -1.0, 0.0], 5.0).unwrap();
+        assert_eq!(normal_hit.block_pos, (2, -60, 2));
+
+        // Bucket fluid-source raycast stops at the top water source block
+        let bucket_hit =
+            raycast_blocks_with_fluids(&world, [2.5, -56.5, 2.5], [0.0, -1.0, 0.0], 5.0, true)
+                .unwrap();
+        assert_eq!(bucket_hit.block_pos, (2, -58, 2));
+
+        // Flowing water level=3 is skipped by source-only raycast
+        let flow_hit =
+            raycast_blocks_with_fluids(&world, [3.5, -56.5, 2.5], [0.0, -1.0, 0.0], 5.0, true)
+                .unwrap();
+        assert_eq!(flow_hit.block_pos, (3, -60, 2));
+
+        let mut body = PlayerBody::new([2.5, -59.4, 2.5]);
+        body.step(&world, [0.0, 0.0], false, 0.05);
+        assert!(body.in_water);
+        assert!(body.head_in_water);
     }
 }

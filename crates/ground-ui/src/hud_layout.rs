@@ -527,6 +527,11 @@ pub struct HudModel {
     pub inventory_slots: [UiSlotDisplay; 36],
     pub health: f32,
     pub food: i32,
+    pub air_supply: i32,
+    pub head_in_water: bool,
+    pub head_in_lava: bool,
+    pub on_fire: bool,
+    pub anim_phase: f32,
     pub armor_points: u8,
     pub xp_level: i32,
     pub xp_progress: f32,
@@ -560,6 +565,11 @@ impl Default for HudModel {
             inventory_slots: [UiSlotDisplay::default(); 36],
             health: 20.0,
             food: 20,
+            air_supply: 300,
+            head_in_water: false,
+            head_in_lava: false,
+            on_fire: false,
+            anim_phase: 0.0,
             armor_points: 0,
             xp_level: 0,
             xp_progress: 0.0,
@@ -605,6 +615,41 @@ pub fn build_full_ui_vertices(m: &HudModel) -> Vec<UiVertex> {
     let sw = m.width.max(1) as f32;
     let sh = m.height.max(1) as f32;
     let mut out = Vec::with_capacity(4096);
+
+    // 0. Underwater / Lava Screen Tint & Animated On-Fire Screen Overlay
+    if m.head_in_lava {
+        push_rect_px(&mut out, sw, sh, [0.0, 0.0, sw, sh], [214, 58, 12, 118]);
+    } else if m.head_in_water {
+        push_rect_px(&mut out, sw, sh, [0.0, 0.0, sw, sh], [24, 78, 178, 58]);
+    }
+    if m.on_fire {
+        let col_w = (sw / 12.0).max(40.0);
+        for i in 0..12 {
+            let phase = m.anim_phase * 9.0 + (i as f32) * 1.1;
+            let bob = phase.sin() * 18.0 + (phase * 1.7).cos() * 10.0;
+            let flame_h = (sh * 0.19 + bob).max(42.0);
+            let fx = (i as f32) * col_w;
+            push_rect_px(
+                &mut out,
+                sw,
+                sh,
+                [fx, sh - flame_h, col_w + 2.0, flame_h],
+                [248, 112, 18, 136],
+            );
+            push_rect_px(
+                &mut out,
+                sw,
+                sh,
+                [
+                    fx + col_w * 0.18,
+                    sh - flame_h * 0.62,
+                    col_w * 0.64,
+                    flame_h * 0.62,
+                ],
+                [255, 214, 52, 152],
+            );
+        }
+    }
 
     // 1. Top-Left Crisp F3-Lite Telemetry Overlay + Day/Night Clock
     push_rect_px(
@@ -905,6 +950,38 @@ pub fn build_full_ui_vertices(m: &HudModel) -> Vec<UiVertex> {
                 [fx + 2.0, hearts_y + 2.0, 5.0, 9.0],
                 [212, 136, 56, 255],
             );
+        }
+    }
+
+    // 10 Oxygen Air Bubbles above Hunger Bar when submerged or recovering air
+    if m.head_in_water || m.air_supply < 300 {
+        let air_y = hearts_y - 16.0;
+        let bubbles = (m.air_supply.clamp(0, 300) * 10 + 299) / 300;
+        for b in 0..10i32 {
+            let bx = (bar_x + total_w - 14.0) - (b as f32) * 17.0;
+            push_rect_px(
+                &mut out,
+                sw,
+                sh,
+                [bx + 1.0, air_y + 1.0, 12.0, 12.0],
+                [16, 36, 68, 210],
+            );
+            if b < bubbles {
+                push_rect_px(
+                    &mut out,
+                    sw,
+                    sh,
+                    [bx + 2.0, air_y + 2.0, 10.0, 10.0],
+                    [78, 198, 252, 245],
+                );
+                push_rect_px(
+                    &mut out,
+                    sw,
+                    sh,
+                    [bx + 4.0, air_y + 4.0, 3.0, 3.0],
+                    [225, 248, 255, 255],
+                );
+            }
         }
     }
 

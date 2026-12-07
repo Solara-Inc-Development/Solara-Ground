@@ -1,11 +1,11 @@
 # FEATURES.md — Solara-Ground Feature Matrix
 
 > **Target Minecraft Version:** Java Edition **`26.3`** (*Wilderness Bound*, Protocol **`777`**)  
-> **Current Baseline:** `Phase 14 Complete`
+> **Current Baseline:** `Phase 15 Complete`
 
 ---
 
-## 1. Implemented & Verified Features (`Phases 0–14`)
+## 1. Implemented & Verified Features (`Phases 0–15`)
 
 ### Protocol, Authentication & Asset Safety
 - [x] Connects to standard MC `26.3` (`777`) servers (Vanilla, Paper, Purpur, Velocity/BungeeCord, `Solara-Sky`)
@@ -16,6 +16,7 @@
 
 ### Voxel GPU Renderer, Sky & Lighting
 - [x] **Phase 14 Runtime JSON Block Models, Stitched `.mcmeta` Atlas, Biome Tinting & Smooth Lighting (AO):** Loads `assets/minecraft/blockstates/*.json` (`variants` + `multipart` `AND`/`OR` + weighted lists + `x`/`y`/`uvlock`) and `models/block/*.json` (parent inheritance, cuboids, `-45..+45°` axis rotations, UVs, `cullface`, `tintindex`) from `--assets-dir` with full procedural non-cube fallback (stairs, slabs, fences, walls, panes, doors, trapdoors, standing/wall torches, hanging/standing lanterns, single/double chests, beds, ladders); stitches up to `2,048` `16x16` block PNGs into a `256 x H` 2D `BlockTextureAtlas` with live `.png.mcmeta` frame animation updates; samples `grass.png`/`foliage.png`/water `BiomeColormaps` from `4x4x4` chunk biomes; and renders dual-path 2D greedy full-cube + non-cube meshes with 4-sample per-vertex smooth lighting & anisotropic corner AO (`16`-byte `PackedVoxelVertex` + `voxel.wgsl`) plus sub-block DDA `hit_cursor` in `c2s::USE_ITEM_ON`
+- [x] **Phase 15 Sloped Flowing Fluids, Translucent Pass, Underwater Fog, Oxygen Bubbles & Buckets:** Renders sloped `water`/`lava` (`0..7` & falling `8`) and `waterlogged=true` fluid volumes with 4-corner Vanilla height averaging, flow-direction UV rotation, animated `water`/`lava` tiles, emissive `lava`/`fire` light (`15`), and a back-to-front sorted translucent `Mega-Buffer` pass (`depth_write_enabled: false`, `cull_mode: None`); switches fog to ocean-blue underwater / molten-orange in-lava; renders `10` oxygen air bubbles (`DATA_AIR_SUPPLY_ID`) and animated on-fire screen flames (`FLAG_ON_FIRE`); and supports fluid-source bucket raycasting (`raycast_blocks_with_fluids`), flowing water push, and lava drag/buoyancy
 - [x] Single-VBO GPU `Mega-Buffer` + camera frustum culling + `multi_draw_indexed_indirect`
 - [x] Dynamic Overworld Day / Sunset / Night sky, horizon fog & sunlight transitions (`26.3` `WorldClock` `SET_TIME`)
 - [x] `4`-bit Sky Light + warm Block Light (`torch`, `glowstone`) + live chunk light updates
@@ -41,11 +42,11 @@
 
 ## 2. Partially Implemented Mechanics (Scoped for Upcoming Phases)
 
-- **Fluids:** Water tiles animate via `.mcmeta`/procedural atlas frames and apply biome water tinting; sloped flowing water/lava (`0..7`), underwater fog, `10` air bubbles HUD, fire overlay, and buckets arrive in **Phase 15**.
+- **Audio & Player Models:** `ground-audio` uses clean-room synthesized 16-bit PCM WAV SFX and player entities use default clean-room 3D models; pure-Rust `.ogg` Vorbis `sounds.json` streaming and `64x64` Mojang skin/cape fetching arrive in **Phase 16**.
 
 ---
 
-## 3. Planned Features (`Phases 15–45`)
+## 3. Planned Features (`Phases 16–45`)
 
 See [PHASES.md](./PHASES.md) and [ROADMAP.md](./ROADMAP.md) for the complete `35`-phase, 6-stage plan to reach **100% Vanilla `26.3` client parity** and extreme Rust/GPU optimization. **Stage 1 (`Phases 11–18`)** makes the client fully playable first: mining & durability, mouse container screens, recipe book, real block models + smooth lighting, fluids, `.ogg` audio & skins, title screen with Singleplayer/Multiplayer, options menu, and enchanting/farming visuals.
 

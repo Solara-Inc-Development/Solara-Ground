@@ -950,8 +950,10 @@ pub enum PlayServerEvent {
     },
     EntityPoseFlags {
         entity_id: i32,
+        on_fire: bool,
         sneaking: bool,
         sprinting: bool,
+        air_supply: Option<i32>,
     },
     TakeItemEntity {
         item_entity_id: i32,
@@ -1269,11 +1271,15 @@ pub async fn read_next_play_event(conn: &mut ClientConnection) -> ProtocolResult
             s2c::SET_ENTITY_DATA => {
                 let mut r = PacketReader::new(&payload);
                 let entity_id = r.read_varint()?;
-                if let Some((sneaking, sprinting)) = decode_entity_pose_and_flags_partial(&mut r) {
+                if let Some((on_fire, sneaking, sprinting, air_supply)) =
+                    decode_entity_metadata_partial(&mut r)
+                {
                     return Ok(PlayServerEvent::EntityPoseFlags {
                         entity_id,
+                        on_fire,
                         sneaking,
                         sprinting,
+                        air_supply,
                     });
                 }
                 return Ok(PlayServerEvent::Other(pkt_id));
@@ -1408,12 +1414,15 @@ pub fn decode_set_player_inventory_slot(
     Ok((slot, id, count, damage))
 }
 
-/// Safely extracts `(sneaking, sprinting)` from MC `26.3` `ClientboundSetEntityDataPacket` (`0x65`)
-/// (`DATA_SHARED_FLAGS_ID = 0` with `BYTE = 0` and/or `DATA_POSE = 6` with `POSE = 20`).
-pub fn decode_entity_pose_and_flags_partial(r: &mut PacketReader<'_>) -> Option<(bool, bool)> {
-    let mut saw_pose_or_flags = false;
+/// Safely extracts `(on_fire, sneaking, sprinting, air_supply)` from MC `26.3` `ClientboundSetEntityDataPacket` (`0x65`).
+pub fn decode_entity_metadata_partial(
+    r: &mut PacketReader<'_>,
+) -> Option<(bool, bool, bool, Option<i32>)> {
+    let mut saw_any = false;
+    let mut on_fire = false;
     let mut sneaking = false;
     let mut sprinting = false;
+    let mut air_supply = None;
     while r.remaining() > 0 {
         let index = r.read_u8().ok()?;
         if index == 0xFF {
@@ -1425,19 +1434,23 @@ pub fn decode_entity_pose_and_flags_partial(r: &mut PacketReader<'_>) -> Option<
                 // BYTE
                 let b = r.read_u8().ok()?;
                 if index == 0 {
+                    on_fire |= (b & 0x01) != 0;
                     sneaking |= (b & 0x02) != 0;
                     sprinting |= (b & 0x08) != 0;
-                    saw_pose_or_flags = true;
+                    saw_any = true;
                 }
             }
             1 | 14 | 20 => {
                 // INT (1), BLOCK_STATE (14), POSE (20) -> VarInt
                 let v = r.read_varint().ok()?;
-                if index == 6 && serializer_id == 20 {
+                if index == 1 && serializer_id == 1 {
+                    air_supply = Some(v);
+                    saw_any = true;
+                } else if index == 6 && serializer_id == 20 {
                     if v == 5 {
                         sneaking = true;
                     }
-                    saw_pose_or_flags = true;
+                    saw_any = true;
                 }
             }
             3 => {
@@ -1449,7 +1462,12 @@ pub fn decode_entity_pose_and_flags_partial(r: &mut PacketReader<'_>) -> Option<
             _ => break,
         }
     }
-    saw_pose_or_flags.then_some((sneaking, sprinting))
+    saw_any.then_some((on_fire, sneaking, sprinting, air_supply))
+}
+
+pub fn decode_entity_pose_and_flags_partial(r: &mut PacketReader<'_>) -> Option<(bool, bool)> {
+    let (_, sneaking, sprinting, _) = decode_entity_metadata_partial(r)?;
+    Some((sneaking, sprinting))
 }
 
 /// Snapshot of initial `Play` state data received upon joining a server
