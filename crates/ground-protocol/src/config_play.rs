@@ -6,6 +6,7 @@ use crate::client::ClientConnection;
 use crate::error::{ProtocolError, ProtocolResult};
 use crate::generated_packets;
 use crate::nbt::read_network_nbt;
+use crate::packets::ProfileProperty;
 use uuid::Uuid;
 
 /// Official `minecraft:player` protocol ID in `minecraft:entity_type` for MC 26.3 (`777`).
@@ -203,8 +204,102 @@ impl PlayerSpawnTransform {
 pub struct RemotePlayerInfo {
     pub uuid: Uuid,
     pub username: Option<String>,
+    pub properties: Vec<ProfileProperty>,
     pub game_mode: Option<u8>,
     pub latency_ms: Option<i32>,
+}
+
+/// Vanilla `SoundSource` category ordinals in MC `26.3` (`777`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SoundSource {
+    Master = 0,
+    Music = 1,
+    Records = 2,
+    Weather = 3,
+    Blocks = 4,
+    Hostile = 5,
+    Neutral = 6,
+    Players = 7,
+    Ambient = 8,
+    Voice = 9,
+    Ui = 10,
+}
+
+impl SoundSource {
+    pub fn from_varint(v: i32) -> Self {
+        match v {
+            0 => Self::Master,
+            1 => Self::Music,
+            2 => Self::Records,
+            3 => Self::Weather,
+            4 => Self::Blocks,
+            5 => Self::Hostile,
+            6 => Self::Neutral,
+            7 => Self::Players,
+            8 => Self::Ambient,
+            9 => Self::Voice,
+            10 => Self::Ui,
+            _ => Self::Master,
+        }
+    }
+}
+
+/// Decoded `Holder<SoundEvent>` wire value in MC `26.3` (`777`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum SoundHolder {
+    RegistryId(u32),
+    DirectLocation {
+        location: String,
+        fixed_range: Option<f32>,
+    },
+}
+
+pub fn decode_sound_holder(r: &mut PacketReader<'_>) -> ProtocolResult<SoundHolder> {
+    let tag = r.read_varint()?;
+    if tag > 0 {
+        return Ok(SoundHolder::RegistryId((tag - 1) as u32));
+    }
+    if tag < 0 {
+        return Err(ProtocolError::NegativeLength(tag));
+    }
+    let location = r.read_string(32767)?;
+    let fixed_range = if r.read_bool()? {
+        Some(r.read_f32()?)
+    } else {
+        None
+    };
+    Ok(SoundHolder::DirectLocation {
+        location,
+        fixed_range,
+    })
+}
+
+pub fn decode_sound_packet(
+    r: &mut PacketReader<'_>,
+) -> ProtocolResult<(SoundHolder, SoundSource, [f64; 3], f32, f32, i64)> {
+    let sound = decode_sound_holder(r)?;
+    let source = SoundSource::from_varint(r.read_varint()?);
+    let pos = [
+        f64::from(r.read_i32()?) / 8.0,
+        f64::from(r.read_i32()?) / 8.0,
+        f64::from(r.read_i32()?) / 8.0,
+    ];
+    let volume = r.read_f32()?;
+    let pitch = r.read_f32()?;
+    let seed = r.read_i64()?;
+    Ok((sound, source, pos, volume, pitch, seed))
+}
+
+pub fn decode_sound_entity_packet(
+    r: &mut PacketReader<'_>,
+) -> ProtocolResult<(SoundHolder, SoundSource, i32, f32, f32, i64)> {
+    let sound = decode_sound_holder(r)?;
+    let source = SoundSource::from_varint(r.read_varint()?);
+    let entity_id = r.read_varint()?;
+    let volume = r.read_f32()?;
+    let pitch = r.read_f32()?;
+    let seed = r.read_i64()?;
+    Ok((sound, source, entity_id, volume, pitch, seed))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -254,6 +349,7 @@ pub fn decode_player_info_update(
     for _ in 0..count {
         let uuid = r.read_uuid()?;
         let mut username = None;
+        let mut properties = Vec::new();
         let mut game_mode = None;
         let mut latency_ms = None;
 
@@ -262,11 +358,18 @@ pub fn decode_player_info_update(
             username = Some(r.read_string(16)?);
             let prop_count = r.read_usize_bounded(64)?;
             for _ in 0..prop_count {
-                let _name = r.read_string(64)?;
-                let _val = r.read_string(32767)?;
-                if r.read_bool()? {
-                    let _sig = r.read_string(1024)?;
-                }
+                let name = r.read_string(64)?;
+                let value = r.read_string(32767)?;
+                let signature = if r.read_bool()? {
+                    Some(r.read_string(1024)?)
+                } else {
+                    None
+                };
+                properties.push(ProfileProperty {
+                    name,
+                    value,
+                    signature,
+                });
             }
         }
         // Bit 1: INITIALIZE_CHAT
@@ -304,6 +407,7 @@ pub fn decode_player_info_update(
         out.push(RemotePlayerInfo {
             uuid,
             username,
+            properties,
             game_mode,
             latency_ms,
         });
@@ -985,6 +1089,22 @@ pub enum PlayServerEvent {
         entity_id: i32,
         effect_id: u32,
     },
+    Sound {
+        sound: SoundHolder,
+        source: SoundSource,
+        pos: [f64; 3],
+        volume: f32,
+        pitch: f32,
+        seed: i64,
+    },
+    SoundEntity {
+        sound: SoundHolder,
+        source: SoundSource,
+        entity_id: i32,
+        volume: f32,
+        pitch: f32,
+        seed: i64,
+    },
     Other(i32),
 }
 
@@ -1072,6 +1192,31 @@ pub async fn read_next_play_event(conn: &mut ClientConnection) -> ProtocolResult
                 return Ok(PlayServerEvent::RemoveEntities(decode_remove_entities(
                     &mut r,
                 )?));
+            }
+            s2c::SOUND => {
+                let mut r = PacketReader::new(&payload);
+                let (sound, source, pos, volume, pitch, seed) = decode_sound_packet(&mut r)?;
+                return Ok(PlayServerEvent::Sound {
+                    sound,
+                    source,
+                    pos,
+                    volume,
+                    pitch,
+                    seed,
+                });
+            }
+            s2c::SOUND_ENTITY => {
+                let mut r = PacketReader::new(&payload);
+                let (sound, source, entity_id, volume, pitch, seed) =
+                    decode_sound_entity_packet(&mut r)?;
+                return Ok(PlayServerEvent::SoundEntity {
+                    sound,
+                    source,
+                    entity_id,
+                    volume,
+                    pitch,
+                    seed,
+                });
             }
             s2c::SET_HEALTH => {
                 let mut r = PacketReader::new(&payload);
@@ -1659,5 +1804,80 @@ mod tests {
         assert_eq!(rbsr.read_varint().unwrap(), 0);
         assert!(rbsr.read_bool().unwrap());
         assert!(rbsr.read_bool().unwrap());
+    }
+
+    #[test]
+    fn sound_sound_entity_and_player_profile_properties_decode() {
+        // SOUND packet with registry holder (id 42 -> wire tag 43)
+        let mut sw = PacketWriter::new();
+        sw.write_varint(43);
+        sw.write_varint(SoundSource::Blocks as i32);
+        sw.write_i32(68);
+        sw.write_i32(-472);
+        sw.write_i32(74);
+        sw.write_f32(1.0);
+        sw.write_f32(0.95);
+        sw.write_i64(777);
+        let mut sr = PacketReader::new(sw.as_slice());
+        let (holder, source, pos, vol, pitch, seed) = decode_sound_packet(&mut sr).unwrap();
+        assert_eq!(holder, SoundHolder::RegistryId(42));
+        assert_eq!(source, SoundSource::Blocks);
+        assert_eq!(pos, [8.5, -59.0, 9.25]);
+        assert!((vol - 1.0).abs() < 1e-6);
+        assert!((pitch - 0.95).abs() < 1e-6);
+        assert_eq!(seed, 777);
+
+        // SOUND_ENTITY packet with direct sound location (wire tag 0)
+        let mut sew = PacketWriter::new();
+        sew.write_varint(0);
+        sew.write_string("minecraft:entity.player.hurt");
+        sew.write_bool(true);
+        sew.write_f32(16.0);
+        sew.write_varint(SoundSource::Players as i32);
+        sew.write_varint(9);
+        sew.write_f32(0.8);
+        sew.write_f32(1.1);
+        sew.write_i64(-1);
+        let mut ser = PacketReader::new(sew.as_slice());
+        let (holder2, source2, eid, vol2, pitch2, seed2) =
+            decode_sound_entity_packet(&mut ser).unwrap();
+        assert_eq!(
+            holder2,
+            SoundHolder::DirectLocation {
+                location: "minecraft:entity.player.hurt".into(),
+                fixed_range: Some(16.0),
+            }
+        );
+        assert_eq!(source2, SoundSource::Players);
+        assert_eq!(eid, 9);
+        assert!((vol2 - 0.8).abs() < 1e-6);
+        assert!((pitch2 - 1.1).abs() < 1e-6);
+        assert_eq!(seed2, -1);
+
+        // PLAYER_INFO_UPDATE preserving textures property
+        let uid = Uuid::new_v4();
+        let mut pw = PacketWriter::new();
+        pw.write_u8(0b0001_1101);
+        pw.write_varint(1);
+        pw.write_uuid(uid);
+        pw.write_string("Steve");
+        pw.write_varint(1);
+        pw.write_string("textures");
+        pw.write_string("base64_payload");
+        pw.write_bool(true);
+        pw.write_string("mojang_sig");
+        pw.write_varint(0);
+        pw.write_bool(true);
+        pw.write_varint(12);
+        let mut pr = PacketReader::new(pw.as_slice());
+        let entries = decode_player_info_update(&mut pr).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].properties.len(), 1);
+        assert_eq!(entries[0].properties[0].name, "textures");
+        assert_eq!(entries[0].properties[0].value, "base64_payload");
+        assert_eq!(
+            entries[0].properties[0].signature.as_deref(),
+            Some("mojang_sig")
+        );
     }
 }
