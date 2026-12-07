@@ -5,9 +5,12 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+base64.workspace = true
 bytemuck.workspace = true
 ground-protocol.workspace = true
 png.workspace = true
 rayon.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+uuid.workspace = true

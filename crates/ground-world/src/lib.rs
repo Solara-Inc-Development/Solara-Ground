@@ -7,6 +7,7 @@ pub mod generated_blocks;
 pub mod mesh;
 pub mod mining;
 pub mod physics;
+pub mod skins;
 
 use ground_protocol::buf::PacketReader;
 use ground_protocol::error::{ProtocolError, ProtocolResult};
