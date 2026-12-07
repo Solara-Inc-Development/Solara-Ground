@@ -24,6 +24,7 @@ rust-version = "1.88"
 [workspace.dependencies]
 aes = "0.8"
 anyhow = "1"
+base64 = "0.22"
 bytes = "1"
 bytemuck = { version = "1", features = ["derive"] }
 cfb8 = "0.8"
@@ -31,6 +32,7 @@ cipher = "0.4"
 clap = { version = "4", features = ["derive"] }
 flate2 = "1"
 glam = "0.29"
+lewton = "0.10"
 num-bigint = "0.4"
 png = "0.17"
 pollster = "0.4"

@@ -5,3 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ground-data.workspace = true
+lewton.workspace = true
+serde.workspace = true
+serde_json.workspace = true
