@@ -143,4 +143,20 @@ fn cross_crate_client_data_ui_audio_particles_and_greedy_mesher_integration() {
         ui_fluid.len() > ui_base.len(),
         "fluid overlay + oxygen bubbles + fire flames should add HUD vertices"
     );
+
+    // Phase 16: sounds.json catalog, category volumes, and 64x64 classic/slim skins + cape geometry
+    sfx.load_catalog_from_sounds_json(
+        r#"{"block.oak_door.open":{"sounds":[{"name":"random/door_open","volume":1.0}]}}"#,
+    )
+    .expect("sounds.json catalog");
+    assert_eq!(sfx.catalog_event_count(), 1);
+    let classic = ground_render::player_skin::build_textured_player_mesh(
+        glam::Vec3::ZERO,
+        0.0,
+        false,
+        ground_world::skins::SkinModel::Classic,
+    );
+    let cape = ground_render::player_skin::build_player_cape_mesh(glam::Vec3::ZERO, 0.0, false);
+    assert_eq!(classic.verts.len(), 288);
+    assert_eq!(cape.indices.len(), 36);
 }

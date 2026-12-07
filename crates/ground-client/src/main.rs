@@ -4,21 +4,22 @@ use crate::session::{RedactedToken, SessionConfig};
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use glam::Vec3;
-use ground_audio::{SfxEvent, SoundTriggerQueue};
+use ground_audio::{AudioCategory, McSoundRequest, SfxEvent, SoundTriggerQueue};
 use ground_data::generated_items::id as item_id;
 use ground_data::{ClientToolCategory, ClientToolTier, entity_hitbox, item_tool_spec};
 use ground_protocol::client::{ClientConnection, login_online, ping_server};
 use ground_protocol::config_play::{
-    PlayServerEvent, PlayerInputFlags, WireRecipeDisplay, bootstrap_play_session,
-    complete_configuration, encode_abort_destroy_block, encode_attack_entity, encode_chat_command,
-    encode_chat_message, encode_container_click, encode_container_close,
-    encode_move_player_pos_rot, encode_perform_respawn, encode_place_recipe, encode_player_input,
-    encode_recipe_book_change_settings, encode_request_command_suggestions,
-    encode_set_carried_item, encode_start_destroy_block, encode_stop_destroy_block,
-    encode_swing_arm, encode_use_item_air, encode_use_item_on, encode_use_item_on_cursor,
-    read_next_play_event,
+    PlayServerEvent, PlayerInputFlags, RemotePlayerInfo, SoundHolder, WireRecipeDisplay,
+    bootstrap_play_session, complete_configuration, encode_abort_destroy_block,
+    encode_attack_entity, encode_chat_command, encode_chat_message, encode_container_click,
+    encode_container_close, encode_move_player_pos_rot, encode_perform_respawn,
+    encode_place_recipe, encode_player_input, encode_recipe_book_change_settings,
+    encode_request_command_suggestions, encode_set_carried_item, encode_start_destroy_block,
+    encode_stop_destroy_block, encode_swing_arm, encode_use_item_air, encode_use_item_on,
+    encode_use_item_on_cursor, read_next_play_event,
 };
 use ground_protocol::generated_packets;
+use ground_protocol::packets::ProfileProperty;
 use ground_render::{
     ClientWindowAction, Frustum, LiveRenderBridge, RemoteEntityVisual, RenderSceneUpdate,
     VoxelCamera, WindowLaunchConfig, WorldSectionMesh, build_frustum_culled_indirect_cmds,
@@ -30,6 +31,10 @@ use ground_world::mesh::mesh_chunk_column_with_models;
 use ground_world::mining::{ClientMiningTracker, MiningNetworkEvent, MiningTier, MiningTool};
 use ground_world::physics::{
     ClientWorldMap, PlayerBody, raycast_blocks, raycast_blocks_with_fluids,
+};
+use ground_world::skins::{
+    SkinModel, decode_cape_rgba_64x32, decode_profile_textures, decode_skin_rgba_64x64,
+    fetch_validated_texture_png, procedural_default_skin_64x64,
 };
 use ground_world::{
     ChunkPos, OVERWORLD_MIN_Y, OVERWORLD_SECTIONS, decode_and_mesh_chunks_parallel_with_models,
@@ -186,10 +191,118 @@ struct LiveBridgeInit {
     chunk_meshes: HashMap<ChunkPos, Vec<WorldSectionMesh>>,
     model_registry: BlockModelRegistry,
     initial_entities: Vec<RemoteEntityVisual>,
+    initial_players: Vec<RemotePlayerInfo>,
     initial_inventory: [(u32, u8); 40],
     local_entity_id: i32,
+    local_uuid: uuid::Uuid,
     spawn_feet: [f64; 3],
     assets_dir: PathBuf,
+}
+
+struct WireSoundDispatch {
+    sound: SoundHolder,
+    source: ground_protocol::config_play::SoundSource,
+    listener: [f32; 3],
+    listener_yaw_deg: f32,
+    src_pos: [f32; 3],
+    volume: f32,
+    pitch: f32,
+    seed: i64,
+}
+
+fn dispatch_wire_sound(
+    sfx: &mut SoundTriggerQueue,
+    local_assets: Option<&LocalMojangAssets>,
+    d: WireSoundDispatch,
+) {
+    let reader_closure = local_assets.map(|a| move |k: &str| a.read_asset_bytes(k));
+    let reader_opt = reader_closure
+        .as_ref()
+        .map(|cb| cb as ground_audio::AssetReader<'_>);
+    let cat = AudioCategory::from_protocol_ordinal(d.source as i32);
+    match d.sound {
+        SoundHolder::RegistryId(id) => {
+            sfx.trigger_sound_id(
+                id,
+                cat,
+                d.listener,
+                d.listener_yaw_deg,
+                Some(d.src_pos),
+                d.volume,
+                d.pitch,
+                d.seed as u64,
+                reader_opt,
+            );
+        }
+        SoundHolder::DirectLocation { location, .. } => {
+            sfx.trigger_mc_sound(
+                McSoundRequest {
+                    sound_key: &location,
+                    category: cat,
+                    listener_pos: d.listener,
+                    listener_yaw_deg: d.listener_yaw_deg,
+                    source_pos: Some(d.src_pos),
+                    volume: d.volume,
+                    pitch: d.pitch,
+                    seed: d.seed as u64,
+                },
+                reader_opt,
+            );
+        }
+    }
+}
+
+fn spawn_player_skin_load(
+    scene_tx: mpsc::Sender<RenderSceneUpdate>,
+    http: reqwest::Client,
+    entity_id: i32,
+    uuid: uuid::Uuid,
+    props: Vec<ProfileProperty>,
+) {
+    let default_model = SkinModel::default_for_uuid(uuid);
+    let fallback_rgba = procedural_default_skin_64x64(uuid, default_model);
+    let _ = scene_tx.send(RenderSceneUpdate::PlayerSkin {
+        entity_id,
+        model: default_model,
+        skin_rgba: fallback_rgba,
+        cape_rgba: None,
+    });
+
+    let Some(resolved) = decode_profile_textures(&props, uuid) else {
+        return;
+    };
+    if resolved.skin_url.is_none() && resolved.cape_url.is_none() {
+        return;
+    }
+
+    tokio::spawn(async move {
+        let model = resolved.skin_model;
+        let skin_rgba = if let Some(url) = &resolved.skin_url {
+            match fetch_validated_texture_png(&http, url)
+                .await
+                .and_then(|bytes| decode_skin_rgba_64x64(&bytes))
+            {
+                Ok(rgba) => rgba,
+                Err(_) => procedural_default_skin_64x64(uuid, model),
+            }
+        } else {
+            procedural_default_skin_64x64(uuid, model)
+        };
+        let cape_rgba = if let Some(url) = &resolved.cape_url {
+            fetch_validated_texture_png(&http, url)
+                .await
+                .and_then(|bytes| decode_cape_rgba_64x32(&bytes))
+                .ok()
+        } else {
+            None
+        };
+        let _ = scene_tx.send(RenderSceneUpdate::PlayerSkin {
+            entity_id,
+            model,
+            skin_rgba,
+            cape_rgba,
+        });
+    });
 }
 
 fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -> LiveRenderBridge {
@@ -200,8 +313,10 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
         mut chunk_meshes,
         model_registry,
         initial_entities,
+        initial_players,
         initial_inventory,
         local_entity_id,
+        local_uuid,
         spawn_feet,
         assets_dir,
     } = init;
@@ -209,6 +324,13 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
     let (scene_tx, scene_rx) = mpsc::channel::<RenderSceneUpdate>();
     let (action_tx, action_rx) = mpsc::channel::<ClientWindowAction>();
 
+    let mut player_profiles: HashMap<uuid::Uuid, Vec<ProfileProperty>> = HashMap::new();
+    for info in initial_players {
+        if !info.properties.is_empty() {
+            player_profiles.insert(info.uuid, info.properties);
+        }
+    }
+    let mut player_uuids_by_eid: HashMap<i32, uuid::Uuid> = HashMap::new();
     let mut entities: HashMap<i32, RemoteEntityVisual> = initial_entities
         .into_iter()
         .map(|e| (e.entity_id, e))
@@ -230,12 +352,28 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
         rt.block_on(async move {
             let mut body = PlayerBody::new(spawn_feet);
             let mut mining_tracker = ClientMiningTracker::new();
-            let mut sfx = SoundTriggerQueue::new(assets_dir);
+            let local_assets = LocalMojangAssets::open(&assets_dir, None).ok();
+            let mut sfx = SoundTriggerQueue::new(&assets_dir);
+            if let Some(assets) = &local_assets {
+                sfx.preload_from_asset_reader(&|k| assets.read_asset_bytes(k));
+            }
+            let http = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(10))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new());
+            spawn_player_skin_load(
+                scene_tx.clone(),
+                http.clone(),
+                local_entity_id,
+                local_uuid,
+                player_profiles.get(&local_uuid).cloned().unwrap_or_default(),
+            );
             let mut next_seq = 1i32;
             let mut next_tab_tx = 100i32;
             let mut last_xp_level = 0i32;
             let mut last_input_flags = 0u8;
             let mut last_selected_slot = 0usize;
+            let mut last_yaw_deg = 0.0f32;
             let mut net_accum = 0.0f64;
             let mut step_accum = 0.0f64;
             let mut drain_tick = tokio::time::interval(std::time::Duration::from_millis(16));
@@ -268,6 +406,7 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                             &encode_player_input(PlayerInputFlags { raw: input_flags }),
                                         ).await;
                                     }
+                                    last_yaw_deg = yaw_deg;
 
                                     let effective_eye = if survival_physics {
                                         body.step_with_sneak(&world_map, wish_xz, jump, sneak, dt);
@@ -610,6 +749,33 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                     });
                                 }
                             }
+                            PlayServerEvent::PlayerInfoUpdate(entries) => {
+                                for info in entries {
+                                    if !info.properties.is_empty() {
+                                        player_profiles.insert(info.uuid, info.properties.clone());
+                                        for (&eid, &uid) in &player_uuids_by_eid {
+                                            if uid == info.uuid {
+                                                spawn_player_skin_load(
+                                                    scene_tx.clone(),
+                                                    http.clone(),
+                                                    eid,
+                                                    uid,
+                                                    info.properties.clone(),
+                                                );
+                                            }
+                                        }
+                                        if info.uuid == local_uuid {
+                                            spawn_player_skin_load(
+                                                scene_tx.clone(),
+                                                http.clone(),
+                                                local_entity_id,
+                                                local_uuid,
+                                                info.properties,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
                             PlayServerEvent::AddEntity(ent) => {
                                 entities.insert(
                                     ent.entity_id,
@@ -621,6 +787,21 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                         sneaking: false,
                                     },
                                 );
+                                if ent.entity_type == ground_protocol::config_play::ENTITY_TYPE_PLAYER
+                                {
+                                    player_uuids_by_eid.insert(ent.entity_id, ent.uuid);
+                                    let props = player_profiles
+                                        .get(&ent.uuid)
+                                        .cloned()
+                                        .unwrap_or_default();
+                                    spawn_player_skin_load(
+                                        scene_tx.clone(),
+                                        http.clone(),
+                                        ent.entity_id,
+                                        ent.uuid,
+                                        props,
+                                    );
+                                }
                                 let _ = scene_tx.send(RenderSceneUpdate::Entities(entities.values().copied().collect()));
                             }
                             PlayServerEvent::EntityPoseFlags {
@@ -854,6 +1035,71 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                             PlayServerEvent::CommandSuggestions { matches, .. } => {
                                 let first = matches.into_iter().next().unwrap_or_default();
                                 let _ = scene_tx.send(RenderSceneUpdate::TabHint(first));
+                            }
+                            PlayServerEvent::Sound {
+                                sound,
+                                source,
+                                pos,
+                                volume,
+                                pitch,
+                                seed,
+                            } => {
+                                let listener = [
+                                    body.feet_pos[0] as f32,
+                                    body.feet_pos[1] as f32,
+                                    body.feet_pos[2] as f32,
+                                ];
+                                let src = [pos[0] as f32, pos[1] as f32, pos[2] as f32];
+                                dispatch_wire_sound(
+                                    &mut sfx,
+                                    local_assets.as_ref(),
+                                    WireSoundDispatch {
+                                        sound,
+                                        source,
+                                        listener,
+                                        listener_yaw_deg: last_yaw_deg,
+                                        src_pos: src,
+                                        volume,
+                                        pitch,
+                                        seed,
+                                    },
+                                );
+                            }
+                            PlayServerEvent::SoundEntity {
+                                sound,
+                                source,
+                                entity_id,
+                                volume,
+                                pitch,
+                                seed,
+                            } => {
+                                let listener = [
+                                    body.feet_pos[0] as f32,
+                                    body.feet_pos[1] as f32,
+                                    body.feet_pos[2] as f32,
+                                ];
+                                let src = if entity_id == local_entity_id {
+                                    listener
+                                } else {
+                                    entities
+                                        .get(&entity_id)
+                                        .map(|e| [e.feet_pos.x, e.feet_pos.y, e.feet_pos.z])
+                                        .unwrap_or(listener)
+                                };
+                                dispatch_wire_sound(
+                                    &mut sfx,
+                                    local_assets.as_ref(),
+                                    WireSoundDispatch {
+                                        sound,
+                                        source,
+                                        listener,
+                                        listener_yaw_deg: last_yaw_deg,
+                                        src_pos: src,
+                                        volume,
+                                        pitch,
+                                        seed,
+                                    },
+                                );
                             }
                             PlayServerEvent::SystemChat { text, .. } => {
                                 let _ = scene_tx.send(RenderSceneUpdate::ChatLine(text));
@@ -1858,6 +2104,71 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
         bail!("expected empty bucket click on water source to refill water_bucket");
     }
 
+    // Phase 16: Stride >1.8 blocks on spawn plaza to trigger live S2C SOUND footstep packet + verify skin/audio pipelines
+    conn_a
+        .send_packet(
+            c2s::MOVE_PLAYER_POS_ROT,
+            &encode_move_player_pos_rot([8.0, -58.0, 8.0], 0.0, 0.0, true),
+        )
+        .await?;
+    conn_a
+        .send_packet(
+            c2s::MOVE_PLAYER_POS_ROT,
+            &encode_move_player_pos_rot([5.6, -58.0, 8.0], 0.0, 0.0, true),
+        )
+        .await?;
+    let mut saw_step_sound = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::Sound {
+            sound: SoundHolder::RegistryId(sid),
+            source: ground_protocol::config_play::SoundSource::Players,
+            volume,
+            ..
+        } = read_next_play_event(&mut conn_a).await?
+            && volume > 0.0
+        {
+            let mut sfx_smoke = SoundTriggerQueue::new("./assets");
+            let frames = sfx_smoke.trigger_sound_id(
+                sid,
+                AudioCategory::Players,
+                [5.6, -58.0, 8.0],
+                0.0,
+                Some([5.6, -58.0, 8.0]),
+                volume,
+                1.0,
+                777,
+                None,
+            );
+            if frames >= 256 {
+                saw_step_sound = true;
+                break;
+            }
+        }
+    }
+    if !saw_step_sound {
+        bail!("expected live MC 26.3 S2C SOUND packet after 2.4-block stride on spawn plaza");
+    }
+    let skin_mesh_classic = ground_render::player_skin::build_textured_player_mesh(
+        Vec3::new(8.0, -58.0, 8.0),
+        0.0,
+        false,
+        SkinModel::Classic,
+    );
+    let skin_mesh_slim = ground_render::player_skin::build_textured_player_mesh(
+        Vec3::new(8.0, -58.0, 8.0),
+        0.0,
+        true,
+        SkinModel::Slim,
+    );
+    let cape_mesh =
+        ground_render::player_skin::build_player_cape_mesh(Vec3::new(8.0, -58.0, 8.0), 0.0, false);
+    if skin_mesh_classic.indices.is_empty()
+        || skin_mesh_slim.indices.is_empty()
+        || cape_mesh.indices.is_empty()
+    {
+        bail!("expected 64x64 classic/slim player skin and 64x32 cape meshes to be non-empty");
+    }
+
     // Exercise 3D entities (including Chicken/Skeleton/Spider/Creeper/Arrow) + 3D particles/rain + F5 local player + UI
     let mut pw = ground_particles::ParticleWorld::new();
     pw.spawn_block_break([8, -59, 7], [128, 128, 132, 255]);
@@ -1943,12 +2254,12 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
             ("SPEED 20S".into(), [92, 212, 250, 245]),
             ("NIGHT VIS 30S".into(), [112, 242, 148, 245]),
         ],
-        chat_lines: vec!["Playable Phase 15 Fluids, Buckets & Translucent Mesher verified!".into()],
+        chat_lines: vec!["Playable Phase 16 OGG Sounds & 64x64 Skins/Capes verified!".into()],
         ..Default::default()
     });
 
     println!(
-        "Phase 15 Playable Survival Smoke OK | Chunks: {} (GreedyQuads: {}, MegaVboKB: {}) | StarterMobs: {} | Fluids+Buckets+Obsidian: true | BlockStatePlacement+DoubleSlab+TopStairs: true | ContainerWindows+RecipeBook: true | MiningCracks+Durability+SneakPose: true | Effects+BedSleep+Armor+XP+3DArrow+Door: true | BreakParticles+ItemPickup: true | WeatherRain: true | PvP+Respawn: true | EntityParticleTris: {} | PlayableUiVerts: {}",
+        "Phase 16 Playable Survival Smoke OK | Chunks: {} (GreedyQuads: {}, MegaVboKB: {}) | StarterMobs: {} | Sounds+OggCatalog+Skins64x64+Capes: true | Fluids+Buckets+Obsidian: true | BlockStatePlacement+DoubleSlab+TopStairs: true | ContainerWindows+RecipeBook: true | MiningCracks+Durability+SneakPose: true | Effects+BedSleep+Armor+XP+3DArrow+Door: true | BreakParticles+ItemPickup: true | WeatherRain: true | PvP+Respawn: true | EntityParticleTris: {} | PlayableUiVerts: {}",
         boot_a.raw_chunk_packets.len(),
         initial_quads,
         (mega.vertices.len() * std::mem::size_of::<ground_world::mesh::PackedVoxelVertex>()) / 1024,
@@ -2161,8 +2472,10 @@ async fn main() -> Result<()> {
                 chunk_meshes,
                 model_registry,
                 initial_entities: initial_entities.clone(),
+                initial_players: bootstrap.initial_players.clone(),
                 initial_inventory: bootstrap.initial_inventory,
                 local_entity_id: bootstrap.join_info.entity_id,
+                local_uuid: finished.uuid,
                 spawn_feet: bootstrap.spawn.position,
                 assets_dir: cli.assets_dir.clone(),
             },
