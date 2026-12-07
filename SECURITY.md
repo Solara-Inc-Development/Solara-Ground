@@ -14,8 +14,9 @@
 - Because any remote multiplayer server must be treated as untrusted, `ground-protocol` and `ground-world` validate `VarInt` lengths, zlib decompression sizes, palette indices, chunk section counts, and `16x16` PNG dimensions using typed `Result` errors without panicking on malformed bytes.
 - Audio and chunk-meshing workers enforce bounded channel/particle/vertex caps so malicious server packet bursts cannot exhaust client memory.
 
-### 1.3 Clean-Room Asset Isolation
-- `LocalMojangAssets` reads textures strictly read-only from the user-designated local official `--assets-dir` path without executing external code from asset packs.
+### 1.3 Clean-Room Asset Isolation & Skin URL Allowlist
+- `LocalMojangAssets` reads textures and `.ogg` audio strictly read-only from the user-designated local official `--assets-dir` path without executing external code from asset packs.
+- Remote player skin and cape URLs decoded from `PLAYER_INFO_UPDATE` base64 `textures` properties undergo strict URL validation (`validate_mojang_texture_url`), allowing only `/texture/` paths on `textures.minecraft.net` (upgrading `http://textures.minecraft.net/...` to `https`), rejecting userinfo, custom ports, private IPs, and third-party hosts, and capping decoded PNG sizes (`<= 512 KiB`).
 
 ---
 

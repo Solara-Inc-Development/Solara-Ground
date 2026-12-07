@@ -36,6 +36,10 @@ This document records key technical decisions and the engineering reasoning behi
 - **Decision:** Do not import or port source code from third-party Minecraft reimplementations whose provenance may include decompiled Mojang code, regardless of their stated open-source license. General-purpose crates from `crates.io` remain allowed.
 - **Reasoning:** An open-source license on a derivative work does not remove Mojang's rights; importing such code could taint this project and expose it to takedown.
 
+## ADR-009: Pure-Rust OGG Vorbis (`lewton`) + Strict `textures.minecraft.net` Host Allowlist
+- **Decision (2026-12-07, Phase 16):** Decode local Mojang `.ogg` Vorbis streams using pure-Rust `lewton` (avoiding C/FFI `libvorbis` toolchains on Windows/Linux CI) with procedural 16-bit PCM fallback when offline assets are absent, and strictly restrict decoded `PLAYER_INFO_UPDATE` profile skin/cape URLs to `https://textures.minecraft.net/texture/...`.
+- **Reasoning:** Keeps Windows & Linux cross-compilation self-contained while preventing arbitrary SSRF/third-party image fetches from untrusted multiplayer servers.
+
 ---
 
 > **NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.**

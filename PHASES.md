@@ -30,9 +30,9 @@
 | **Phase 12** | Interactive Mouse Container GUIs (`OPEN_SCREEN` / `CONTAINER_CLICK` drag-drop, split, shift-click, tooltips) | **Completed** (`44c4738`) |
 | **Phase 13** | Recipe Book Sidebar (search, craftable filter, one-click auto-fill) | **Completed** (`0612982`) |
 | **Phase 14** | Runtime JSON `blockstates`/`models` Mesher, Stitched Texture Atlas, Biome Tinting & Smooth Lighting (AO) | **Completed** (`b12c695`) |
-| **Phase 15** | Sloped Flowing Water/Lava Mesher, Underwater Fog, Oxygen HUD, Fire Overlay & Buckets | **Completed** |
-| **Phase 16** | Pure-Rust `.ogg` Streaming 3D Audio (`sounds.json`) & `64x64` Player Skins/Capes | Planned (next, on approval) |
-| **Phase 17** | Title Screen (Singleplayer via local server + Multiplayer server list), Options/Keybinds Menu & `F3` Debug Screen | Planned |
+| **Phase 15** | Sloped Flowing Water/Lava Mesher, Underwater Fog, Oxygen HUD, Fire Overlay & Buckets | **Completed** (`60faeaa`) |
+| **Phase 16** | Pure-Rust `.ogg` Streaming 3D Audio (`sounds.json`) & `64x64` Player Skins/Capes | **Completed** (`c23ad23`) |
+| **Phase 17** | Title Screen (Singleplayer via local server + Multiplayer server list), Options/Keybinds Menu & `F3` Debug Screen | Planned (next, on approval) |
 | **Phase 18** | Enchanting, Anvil & Grindstone Screens, Enchanted Glint Shader, XP Orbs, Crop Stages & Baby Mob Models | Planned |
 
 ## Stage 2 — Beat-the-Game Progression: Nether, End, Bosses & Mobility (`Phases 19–25`)

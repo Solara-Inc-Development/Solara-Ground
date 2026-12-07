@@ -2,7 +2,7 @@
 
 An open-source **Minecraft: Java Edition** client written in native Rust (`wgpu` + `winit`), focused on maximum FPS, low input latency, compact memory usage, and zero garbage-collection stutters.
 
-> **Status:** Active development — **Phases 0–15 Complete** across **11 modular crates** (`31/31` automated tests passing on Linux & Windows): MC `26.3` (`777`) online-mode protocol, runtime JSON `blockstates`/`models` loader + dual-path `rayon` 2D greedy, non-cube & sloped flowing water/lava voxel mesher (`16`-byte smooth-lit vertices), back-to-front sorted translucent fluid pass, stitched `.png.mcmeta` 2D texture atlas, `BiomeColormaps` grass/foliage/water tinting, per-vertex Smooth Lighting & Ambient Occlusion (`voxel.wgsl`), single-VBO GPU Mega-Buffer + `multi_draw_indexed_indirect`, underwater/lava fog, `10` oxygen bubbles & animated on-fire overlay, fluid-source bucket raycast, interactive mouse Container GUIs (`OPEN_SCREEN` / `CONTAINER_CLICK`) + Recipe Book sidebar (`PLACE_RECIPE`), block-hardness mining cracks (`0..=9`), durability bars & `Shift` sneak ledge-guard, water swimming & ladder climbing, `F5` third-person camera, 8 3D Overworld mobs + 3D flying arrows, 3D particles & rain, Status Potion Effect HUD badges, Armor HUD & XP bar, `T`/`/` live Chat bar, and WAV/OS spatial audio.
+> **Status:** Active development — **Phases 0–16 Complete** across **11 modular crates** (`35/35` automated tests passing on Linux & Windows): MC `26.3` (`777`) online-mode protocol, runtime JSON `blockstates`/`models` loader + dual-path `rayon` 2D greedy, non-cube & sloped flowing water/lava voxel mesher (`16`-byte smooth-lit vertices), back-to-front sorted translucent fluid pass, stitched `.png.mcmeta` 2D texture atlas, `BiomeColormaps` grass/foliage/water tinting, per-vertex Smooth Lighting & Ambient Occlusion (`voxel.wgsl`), single-VBO GPU Mega-Buffer + `multi_draw_indexed_indirect`, underwater/lava fog, `10` oxygen bubbles & animated on-fire overlay, fluid-source bucket raycast, pure-Rust `.ogg` Vorbis (`lewton`) + `sounds.json` spatial stereo audio mixer (`SOUND`/`SOUND_ENTITY`) with per-category volumes, `64x64` classic/slim 3D player skins with outer layer + `64x32` capes fetched strictly from `https://textures.minecraft.net/...`, interactive mouse Container GUIs (`OPEN_SCREEN` / `CONTAINER_CLICK`) + Recipe Book sidebar (`PLACE_RECIPE`), block-hardness mining cracks (`0..=9`), durability bars & `Shift` sneak ledge-guard, water swimming & ladder climbing, `F5` third-person camera, 8 3D Overworld mobs + 3D flying arrows, 3D particles & rain, Status Potion Effect HUD badges, Armor HUD & XP bar, and `T`/`/` live Chat bar.
 > **Target Minecraft Version:** Java Edition **26.3** (*Wilderness Bound*, protocol **`777`**)
 > **Supported Platforms:** Windows & Linux (Vulkan / DirectX 12)
 
@@ -19,11 +19,11 @@ An open-source **Minecraft: Java Edition** client written in native Rust (`wgpu`
 - `crates/ground-effects` — Client-side active Status Potion Effects (`Speed`, `Strength`, `Regeneration`, `Resistance`, `Night Vision`) for HUD timers, movement speed scaling & night-vision lighting
 - `crates/ground-progression` — Client-side equipped Armor defense calculator and Player Experience (`SET_EXPERIENCE`) tracker
 - `crates/ground-protocol` — MC `26.3` (`777`) protocol primitives, online-mode session join & AES-128-CFB8 encryption, and Play/Survival client codecs
-- `crates/ground-world` — Bit-packed paletted chunks + `4x4x4` biomes, `SectionLight`, runtime JSON `blockstates`/`models` loader, stitched `.mcmeta` `BlockTextureAtlas` & `BiomeColormaps`, dual-path 2D greedy + non-cube + sloped fluid mesher (`16`-byte smooth-AO vertices), AABB/fluid physics & DDA raycaster
+- `crates/ground-world` — Bit-packed paletted chunks + `4x4x4` biomes, `SectionLight`, runtime JSON `blockstates`/`models` loader, stitched `.mcmeta` `BlockTextureAtlas` & `BiomeColormaps`, dual-path 2D greedy + non-cube + sloped fluid mesher (`16`-byte smooth-AO vertices), Mojang `textures` profile decoder + `64x64`/`64x32` skin & cape loader (`skins.rs`), AABB/fluid physics & DDA raycaster
 - `crates/ground-ui` — Clean-room `5x7` bitmap pixel font, F3-lite telemetry, Survival Hearts/Armor/Hunger/`10` Oxygen Bubbles/XP, underwater & on-fire overlays, durability bars, interactive Container GUIs, Recipe Book sidebar, chat feed & `Esc` menu
-- `crates/ground-audio` — Clean-room procedural 16-bit PCM SFX synthesizer & 3D spatial sound attenuation
+- `crates/ground-audio` — Pure-Rust OGG Vorbis (`lewton`) decoder, Mojang `sounds.json` catalog resolver, polyphonic stereo spatial mixer with category volume sliders, and clean-room procedural 16-bit PCM fallback
 - `crates/ground-particles` — Lightweight 3D voxel block-break bursts, combat hit sparks & Overworld falling rain streaks
-- `crates/ground-render` — `wgpu` + `winit` single-VBO Mega-Buffer + `multi_draw_indexed_indirect` renderer, stitched `.mcmeta` animated 2D block atlas, smooth lighting/AO `voxel.wgsl` shader, `0..=9` crack overlays, 8 3D Overworld mobs, `F5` camera & FPS mouse-look
+- `crates/ground-render` — `wgpu` + `winit` single-VBO Mega-Buffer + `multi_draw_indexed_indirect` renderer, stitched `.mcmeta` animated 2D block atlas, smooth lighting/AO `voxel.wgsl` shader, `64x64` classic/slim player skin & cape pipeline (`skin.wgsl`), `0..=9` crack overlays, 8 3D Overworld mobs, `F5` camera & FPS mouse-look
 - `crates/ground-client` — `solara-ground` client binary (`SessionConfig` with redacted token handling + live multiplayer bridge)
 - `tools/mc-codegen` — Code generator from Mojang official `--reports` JSON
 
@@ -34,7 +34,7 @@ An open-source **Minecraft: Java Edition** client written in native Rust (`wgpu`
 - [PHASES.md](./PHASES.md) — Complete `Phase 0` – `Phase 45` development tracker (7 stages)
 - [ROADMAP.md](./ROADMAP.md) — Long-term 7-stage, playable-first Vanilla `26.3` parity & optimization roadmap
 - [DECISIONS.md](./DECISIONS.md) — Technical Architecture Decision Records (ADRs)
-- [TESTING.md](./TESTING.md) — Build/lint/test commands, `31/31` test breakdown & CI validation
+- [TESTING.md](./TESTING.md) — Build/lint/test commands, `35/35` test breakdown & CI validation
 - [SECURITY.md](./SECURITY.md) — Credential hygiene, packet/asset isolation & disclosure policy
 - [BRANDING.md](./BRANDING.md) — Solara brand guidelines & Mojang EULA compliance
 - [CHANGELOG.md](./CHANGELOG.md) — Chronological milestone & commit history

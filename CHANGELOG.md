@@ -4,7 +4,16 @@ All notable milestones, architectural additions, and verified changes in `Solara
 
 ---
 
-## [Phase 15 — Sloped Flowing Fluids, Translucent Pass, Underwater Fog, Oxygen HUD & Buckets] — 2026-12-07
+## [Phase 16 — Pure-Rust `.ogg` Streaming 3D Audio (`sounds.json`) & `64x64` Skins/Capes] — 2026-12-07 (`d009390`..`c23ad23`)
+### Added
+- Added `SoundSource`, `SoundHolder`, `decode_sound_packet` (`0x77`), `decode_sound_entity_packet` (`0x76`), and `ProfileProperty` preservation inside `decode_player_info_update` (`0x47`) in `crates/ground-protocol/src/config_play.rs`.
+- Upgraded `crates/ground-audio` with pure-Rust OGG Vorbis decoding (`lewton` via `catalog.rs`), `minecraft/sounds.json` catalog parser & weighted event picker, linear sample-rate resampling, polyphonic 32-voice spatial stereo mixer (`mixer.rs`), and `CategoryVolumes` (`Master`, `Music`, `Records`, `Weather`, `Blocks`, `Hostile`, `Neutral`, `Players`, `Ambient`, `Voice`, `Ui`) with clean-room 16-bit PCM fallback when Mojang assets are absent.
+- Added `crates/ground-world/src/skins.rs` to decode Mojang base64 `textures` profile properties, enforce strict `https://textures.minecraft.net/texture/...` host allowlisting, asynchronously download and decode `64x64` skins (auto-upgrading legacy `64x32` skins) + `64x32` capes, and synthesize clean-room UUID-seeded default `64x64` skins.
+- Added `crates/ground-render/src/{player_skin.rs,skin.wgsl}` (`skin_pipeline`) rendering `64x64` classic (`4px` arms) and slim (`3px` arms) player models with outer second layers (hat, jacket, sleeves, pants) and back `64x32` capes, and wired live `SOUND`/`SOUND_ENTITY` playback + non-blocking skin fetching in `ground-client` (`35/35` tests + all 4 live E2E smoke modes passing).
+
+---
+
+## [Phase 15 — Sloped Flowing Fluids, Translucent Pass, Underwater Fog, Oxygen HUD & Buckets] — 2026-12-07 (`60faeaa`)
 ### Added
 - Added `LAYER_LAVA`, `LAYER_FIRE`, procedural animated lava frames, `fire_0` tile, and `water_still_tile` / `water_flow_tile` / `lava_still_tile` / `lava_flow_tile` helpers in `crates/ground-world/src/assets.rs`.
 - Added `StateVisual::Fluid { is_lava, level }`, `FluidTileIds`, and crossed-plane `fire`/`soul_fire` fallback quads in `crates/ground-world/src/block_models.rs`.

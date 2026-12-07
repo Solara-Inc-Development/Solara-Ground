@@ -1,11 +1,11 @@
 # FEATURES.md — Solara-Ground Feature Matrix
 
 > **Target Minecraft Version:** Java Edition **`26.3`** (*Wilderness Bound*, Protocol **`777`**)  
-> **Current Baseline:** `Phase 15 Complete`
+> **Current Baseline:** `Phase 16 Complete`
 
 ---
 
-## 1. Implemented & Verified Features (`Phases 0–15`)
+## 1. Implemented & Verified Features (`Phases 0–16`)
 
 ### Protocol, Authentication & Asset Safety
 - [x] Connects to standard MC `26.3` (`777`) servers (Vanilla, Paper, Purpur, Velocity/BungeeCord, `Solara-Sky`)
@@ -36,17 +36,18 @@
 - [x] Interactive `E` `36`-slot Inventory + `[X]` hotbar equip + `[1..9]` one-press Survival Quick-Crafting
 - [x] **Phase 12 Interactive Mouse Container GUIs:** Decodes `s2c::OPEN_SCREEN` (`0x3C`), `CONTAINER_SET_CONTENT` (`0x12`), `CONTAINER_SET_SLOT` (`0x14`), `CONTAINER_SET_DATA` (`0x13`), and `CONTAINER_CLOSE` (`0x11`); renders interactive pixel-art slots, tooltips, Furnace flame/cook progress bars, and floating cursor stacks for `3x3` Crafting Table, `27`/`54`-slot Chest/Double Chest, Furnace, Smoker, and Blast Furnace, sending `c2s::CONTAINER_CLICK` (`0x12`) (`PICKUP`, `QUICK_MOVE`, `PICKUP_ALL` double-click, `QUICK_CRAFT` drag-split, `THROW`, `SWAP`) and `c2s::CONTAINER_CLOSE` (`0x13`)
 - [x] **Phase 13 Interactive Recipe Book Sidebar:** Decodes `s2c::RECIPE_BOOK_SETTINGS` (`0x4D`), `RECIPE_BOOK_ADD` (`0x4B`), `RECIPE_BOOK_REMOVE` (`0x4C`), and `PLACE_GHOST_RECIPE` (`0x40`); renders `[RB]` toggle button + sidebar with search input, craftable-only toggle, 5 category tabs (`ALL`, `EQP`, `BLD`, `RED`, `MSC`), `4x5` paginated recipe grid with craftability borders, ghost slot overlays, and click-to-fill via `c2s::PLACE_RECIPE` (`0x27`) & `c2s::RECIPE_BOOK_CHANGE_SETTINGS` (`0x2F`)
-- [x] Live `T`/`/` Chat & Command typing bar with `Tab` server auto-completion, Death/Respawn overlay (`R`), `Esc` Pause menu & `16`-bit RIFF/WAVE spatial audio (`ground-audio`)
+- [x] Live `T`/`/` Chat & Command typing bar with `Tab` server auto-completion, Death/Respawn overlay (`R`), `Esc` Pause menu & pure-Rust `.ogg` Vorbis (`lewton`) + `sounds.json` stereo spatial audio mixer with per-category volumes (`ground-audio`), falling back cleanly to 16-bit PCM synthesis when local Mojang assets are absent
+- [x] **Phase 16 Pure-Rust `.ogg` Audio & `64x64` Mojang Skins/Capes:** Decodes MC `26.3` `s2c::SOUND` (`0x77`), `s2c::SOUND_ENTITY` (`0x76`), and `PLAYER_INFO_UPDATE` (`0x47`) `textures` profile properties; resolves weighted `minecraft/sounds.json` events through `LocalMojangAssets`, decodes mono/stereo `.ogg` Vorbis streams cleanly in pure Rust with linear resampling, 3D stereo panning, and `Master`/`Music`/`Ambient`/`Blocks`/`Players`/`Hostile`/`Ui` volume controls; parses base64 Mojang `textures` JSON, enforces strict `https://textures.minecraft.net/texture/...` host allowlisting, upgrades legacy `64x32` skins, and renders `64x64` classic (`4px` arms) and slim (`3px` arms) 3D player models + outer hat/jacket/sleeve/pants layers + `64x32` capes via `skin.wgsl`
 
 ---
 
 ## 2. Partially Implemented Mechanics (Scoped for Upcoming Phases)
 
-- **Audio & Player Models:** `ground-audio` uses clean-room synthesized 16-bit PCM WAV SFX and player entities use default clean-room 3D models; pure-Rust `.ogg` Vorbis `sounds.json` streaming and `64x64` Mojang skin/cape fetching arrive in **Phase 16**.
+- **Main Menu & Options GUI:** Interactive audio sliders (`CategoryVolumes` API) and server persistence work cleanly in backend crates; visual Title Screen, Multiplayer server list UI, Options sliders screen, and Singleplayer local-server launch arrive in **Phase 17**.
 
 ---
 
-## 3. Planned Features (`Phases 16–45`)
+## 3. Planned Features (`Phases 17–45`)
 
 See [PHASES.md](./PHASES.md) and [ROADMAP.md](./ROADMAP.md) for the complete `35`-phase, 6-stage plan to reach **100% Vanilla `26.3` client parity** and extreme Rust/GPU optimization. **Stage 1 (`Phases 11–18`)** makes the client fully playable first: mining & durability, mouse container screens, recipe book, real block models + smooth lighting, fluids, `.ogg` audio & skins, title screen with Singleplayer/Multiplayer, options menu, and enchanting/farming visuals.
 
