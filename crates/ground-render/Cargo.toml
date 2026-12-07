@@ -18,5 +18,6 @@ ground-ui.workspace = true
 ground-world.workspace = true
 pollster.workspace = true
 tracing.workspace = true
+uuid.workspace = true
 wgpu.workspace = true
 winit.workspace = true

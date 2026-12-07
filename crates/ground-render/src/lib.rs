@@ -2,6 +2,8 @@
 //! 3D players & mobs, target block selection outline, FPS mouse-look, and 2D Survival UI renderer
 //! for Solara-Ground (Windows & Linux).
 
+pub mod player_skin;
+
 use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
@@ -17,10 +19,15 @@ use ground_ui::{
 use ground_world::assets::{BlockTextureAtlas, TILE_SIZE, procedural_block_color};
 use ground_world::generated_blocks;
 use ground_world::mesh::{PackedVoxelVertex, SectionMesh};
+use ground_world::skins::{
+    CAPE_HEIGHT, CAPE_WIDTH, SKIN_HEIGHT, SKIN_WIDTH, SkinModel, procedural_default_skin_64x64,
+};
+use player_skin::{build_player_cape_mesh, build_textured_player_mesh, skin_vertex_layout};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
+use uuid::Uuid;
 use wgpu::util::DeviceExt;
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -138,6 +145,12 @@ pub enum RenderSceneUpdate {
     LocalFluidVitals {
         on_fire: bool,
         air_supply: i32,
+    },
+    PlayerSkin {
+        entity_id: i32,
+        model: SkinModel,
+        skin_rgba: Vec<u8>,
+        cape_rgba: Option<Vec<u8>>,
     },
 }
 
@@ -1303,6 +1316,22 @@ fn hotbar_icon_colors() -> ([[u8; 4]; 9], [[u8; 4]; 9]) {
 
 /// Sodium-class single-VBO Mega-Buffer `wgpu` renderer with `multi_draw_indexed_indirect`,
 /// 3D players & mobs, target block selection outline, and full 2D `ground-ui` Survival HUD.
+struct PlayerSkinGpu {
+    model: SkinModel,
+    skin_bg: wgpu::BindGroup,
+    cape_bg: Option<wgpu::BindGroup>,
+}
+
+struct SkinDrawBatch {
+    entity_id: i32,
+    skin_vbo: wgpu::Buffer,
+    skin_ibo: wgpu::Buffer,
+    skin_index_count: u32,
+    cape_vbo: Option<wgpu::Buffer>,
+    cape_ibo: Option<wgpu::Buffer>,
+    cape_index_count: u32,
+}
+
 pub struct VoxelRenderer {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -1319,6 +1348,12 @@ pub struct VoxelRenderer {
     voxel_pipeline: wgpu::RenderPipeline,
     translucent_pipeline: wgpu::RenderPipeline,
     entity_pipeline: wgpu::RenderPipeline,
+    skin_pipeline: wgpu::RenderPipeline,
+    skin_tex_bgl: wgpu::BindGroupLayout,
+    skin_sampler: wgpu::Sampler,
+    default_skin_bg: wgpu::BindGroup,
+    player_skins: HashMap<i32, PlayerSkinGpu>,
+    skin_draws: Vec<SkinDrawBatch>,
     hud_pipeline: wgpu::RenderPipeline,
     camera_buf: wgpu::Buffer,
     voxel_global_bg: wgpu::BindGroup,
@@ -1621,6 +1656,10 @@ impl VoxelRenderer {
             label: Some("entity-wgsl"),
             source: wgpu::ShaderSource::Wgsl(include_str!("entity.wgsl").into()),
         });
+        let skin_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("skin-wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("skin.wgsl").into()),
+        });
         let hud_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("hud-wgsl"),
             source: wgpu::ShaderSource::Wgsl(include_str!("hud.wgsl").into()),
@@ -1747,6 +1786,89 @@ impl VoxelRenderer {
             cache: None,
         });
 
+        let skin_tex_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("skin-tex-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let skin_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("skin-nearest-sampler"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+        let default_skin_rgba = procedural_default_skin_64x64(Uuid::nil(), SkinModel::Classic);
+        let default_skin_bg = Self::create_rgba_texture_bg_with(
+            &device,
+            &queue,
+            &skin_tex_bgl,
+            &skin_sampler,
+            "default-player-skin",
+            SKIN_WIDTH as u32,
+            SKIN_HEIGHT as u32,
+            &default_skin_rgba,
+        );
+        let skin_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("skin-pipeline-layout"),
+            bind_group_layouts: &[&entity_camera_bgl, &skin_tex_bgl],
+            push_constant_ranges: &[],
+        });
+        let skin_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("skin-pipeline"),
+            layout: Some(&skin_layout),
+            vertex: wgpu::VertexState {
+                module: &skin_shader,
+                entry_point: Some("vs_skin"),
+                buffers: &[skin_vertex_layout()],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &skin_shader,
+                entry_point: Some("fs_skin"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: config.format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                front_face: wgpu::FrontFace::Ccw,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
         let hud_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("hud-pipeline-layout"),
             bind_group_layouts: &[],
@@ -1850,6 +1972,12 @@ impl VoxelRenderer {
             voxel_pipeline,
             translucent_pipeline,
             entity_pipeline,
+            skin_pipeline,
+            skin_tex_bgl,
+            skin_sampler,
+            default_skin_bg,
+            player_skins: HashMap::new(),
+            skin_draws: Vec::new(),
             hud_pipeline,
             camera_buf,
             voxel_global_bg,
@@ -1886,8 +2014,115 @@ impl VoxelRenderer {
         };
         renderer.upload_sections(initial_sections);
         renderer.rebuild_entity_and_outline_buffers();
+        renderer.rebuild_skin_draw_batches();
         renderer.rebuild_hud();
         Ok(renderer)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_rgba_texture_bg_with(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layout: &wgpu::BindGroupLayout,
+        sampler: &wgpu::Sampler,
+        label: &str,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> wgpu::BindGroup {
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        })
+    }
+
+    pub fn set_player_skin(
+        &mut self,
+        entity_id: i32,
+        model: SkinModel,
+        skin_rgba: &[u8],
+        cape_rgba: Option<&[u8]>,
+    ) {
+        if skin_rgba.len() != SKIN_WIDTH * SKIN_HEIGHT * 4 {
+            return;
+        }
+        let skin_bg = Self::create_rgba_texture_bg_with(
+            &self.device,
+            &self.queue,
+            &self.skin_tex_bgl,
+            &self.skin_sampler,
+            "player-skin-64x64",
+            SKIN_WIDTH as u32,
+            SKIN_HEIGHT as u32,
+            skin_rgba,
+        );
+        let cape_bg = cape_rgba
+            .filter(|b| b.len() == CAPE_WIDTH * CAPE_HEIGHT * 4)
+            .map(|bytes| {
+                Self::create_rgba_texture_bg_with(
+                    &self.device,
+                    &self.queue,
+                    &self.skin_tex_bgl,
+                    &self.skin_sampler,
+                    "player-cape-64x32",
+                    CAPE_WIDTH as u32,
+                    CAPE_HEIGHT as u32,
+                    bytes,
+                )
+            });
+        self.player_skins.insert(
+            entity_id,
+            PlayerSkinGpu {
+                model,
+                skin_bg,
+                cape_bg,
+            },
+        );
+        self.rebuild_skin_draw_batches();
     }
 
     pub fn hud_mut(&mut self) -> &mut HudModel {
@@ -1934,6 +2169,7 @@ impl VoxelRenderer {
     pub fn set_entities(&mut self, entities: Vec<RemoteEntityVisual>) {
         self.entities_cache = entities;
         self.rebuild_entity_and_outline_buffers();
+        self.rebuild_skin_draw_batches();
     }
 
     pub fn set_target_block(&mut self, block: Option<[i32; 3]>) {
@@ -1967,6 +2203,7 @@ impl VoxelRenderer {
     pub fn set_local_player_model(&mut self, model: Option<RemoteEntityVisual>) {
         self.local_player_model = model;
         self.rebuild_entity_and_outline_buffers();
+        self.rebuild_skin_draw_batches();
     }
 
     pub fn spawn_block_break_particles(&mut self, pos: [i32; 3], state_id: u32) {
@@ -2053,15 +2290,81 @@ impl VoxelRenderer {
         }
     }
 
+    fn rebuild_skin_draw_batches(&mut self) {
+        self.skin_draws.clear();
+        for e in self
+            .entities_cache
+            .iter()
+            .chain(self.local_player_model.as_ref())
+        {
+            if e.entity_type != generated_entities::id::PLAYER {
+                continue;
+            }
+            let skin_entry = self.player_skins.get(&e.entity_id);
+            let model = skin_entry.map(|s| s.model).unwrap_or(SkinModel::Classic);
+            let skin_mesh = build_textured_player_mesh(e.feet_pos, e.yaw_deg, e.sneaking, model);
+            let skin_vbo = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("player-skin-vbo"),
+                    contents: bytemuck::cast_slice(&skin_mesh.verts),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+            let skin_ibo = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("player-skin-ibo"),
+                    contents: bytemuck::cast_slice(&skin_mesh.indices),
+                    usage: wgpu::BufferUsages::INDEX,
+                });
+            let (cape_vbo, cape_ibo, cape_index_count) =
+                if skin_entry.is_some_and(|s| s.cape_bg.is_some()) {
+                    let cm = build_player_cape_mesh(e.feet_pos, e.yaw_deg, e.sneaking);
+                    let cv = self
+                        .device
+                        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("player-cape-vbo"),
+                            contents: bytemuck::cast_slice(&cm.verts),
+                            usage: wgpu::BufferUsages::VERTEX,
+                        });
+                    let ci = self
+                        .device
+                        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("player-cape-ibo"),
+                            contents: bytemuck::cast_slice(&cm.indices),
+                            usage: wgpu::BufferUsages::INDEX,
+                        });
+                    (Some(cv), Some(ci), cm.indices.len() as u32)
+                } else {
+                    (None, None, 0)
+                };
+            self.skin_draws.push(SkinDrawBatch {
+                entity_id: e.entity_id,
+                skin_vbo,
+                skin_ibo,
+                skin_index_count: skin_mesh.indices.len() as u32,
+                cape_vbo,
+                cape_ibo,
+                cape_index_count,
+            });
+        }
+    }
+
     fn rebuild_entity_and_outline_buffers(&mut self) {
         let mut active_cracks = Vec::with_capacity(self.remote_cracks.len() + 1);
         if let Some(lc) = self.local_crack {
             active_cracks.push(lc);
         }
         active_cracks.extend(self.remote_cracks.values().copied());
+        let non_player_entities: Vec<RemoteEntityVisual> = self
+            .entities_cache
+            .iter()
+            .copied()
+            .filter(|e| e.entity_type != generated_entities::id::PLAYER)
+            .collect();
         let (verts, indices) = build_scene_entities_particles_and_outline_mesh_with_cracks(
-            &self.entities_cache,
-            self.local_player_model,
+            &non_player_entities,
+            None,
             self.particle_world.particles(),
             self.target_block,
             &active_cracks,
@@ -2377,6 +2680,31 @@ impl VoxelRenderer {
                 rpass.set_vertex_buffer(0, vbo.slice(..));
                 rpass.set_index_buffer(ibo.slice(..), wgpu::IndexFormat::Uint32);
                 rpass.draw_indexed(0..self.entity_index_count, 0, 0..1);
+            }
+
+            if !self.skin_draws.is_empty() {
+                rpass.set_pipeline(&self.skin_pipeline);
+                rpass.set_bind_group(0, &self.entity_camera_bg, &[]);
+                for draw in &self.skin_draws {
+                    let skin_entry = self.player_skins.get(&draw.entity_id);
+                    let skin_bg = skin_entry
+                        .map(|s| &s.skin_bg)
+                        .unwrap_or(&self.default_skin_bg);
+                    rpass.set_bind_group(1, skin_bg, &[]);
+                    rpass.set_vertex_buffer(0, draw.skin_vbo.slice(..));
+                    rpass.set_index_buffer(draw.skin_ibo.slice(..), wgpu::IndexFormat::Uint32);
+                    rpass.draw_indexed(0..draw.skin_index_count, 0, 0..1);
+                    if let (Some(cape_bg), Some(cv), Some(ci)) = (
+                        skin_entry.and_then(|s| s.cape_bg.as_ref()),
+                        &draw.cape_vbo,
+                        &draw.cape_ibo,
+                    ) {
+                        rpass.set_bind_group(1, cape_bg, &[]);
+                        rpass.set_vertex_buffer(0, cv.slice(..));
+                        rpass.set_index_buffer(ci.slice(..), wgpu::IndexFormat::Uint32);
+                        rpass.draw_indexed(0..draw.cape_index_count, 0, 0..1);
+                    }
+                }
             }
 
             if !self.visible_translucent_cmds.is_empty()
@@ -3568,6 +3896,21 @@ impl ApplicationHandler for VoxelApp {
                                     r.hud_mut().on_fire = on_fire;
                                     r.hud_mut().air_supply = air_supply;
                                     hud_dirty = true;
+                                }
+                            }
+                            RenderSceneUpdate::PlayerSkin {
+                                entity_id,
+                                model,
+                                skin_rgba,
+                                cape_rgba,
+                            } => {
+                                if let Some(r) = &mut self.renderer {
+                                    r.set_player_skin(
+                                        entity_id,
+                                        model,
+                                        &skin_rgba,
+                                        cape_rgba.as_deref(),
+                                    );
                                 }
                             }
                         }
