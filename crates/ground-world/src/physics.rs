@@ -115,6 +115,10 @@ impl ClientWorldMap {
                 | "dandelion"
                 | "poppy"
                 | "vine"
+                | "wheat"
+                | "carrots"
+                | "potatoes"
+                | "beetroots"
         ) {
             return false;
         }

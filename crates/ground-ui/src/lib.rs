@@ -16,10 +16,12 @@ pub struct UiVertex {
 }
 
 pub use hud_layout::{
-    ContainerMenuKind, ContainerWindowModel, F3DebugInfo, HudModel, QUICK_CRAFT_RECIPES,
-    RecipeBookEntryUi, RecipeBookHitAction, RecipeBookModel, UiSlotDisplay, build_full_ui_vertices,
-    container_slot_rects, durability_bar_color_and_ratio, hit_test_container_slot,
-    hit_test_recipe_book, is_inside_container_panel, is_inside_recipe_book_panel,
+    ContainerExtraHit, ContainerMenuKind, ContainerWindowModel, F3DebugInfo, HudModel,
+    QUICK_CRAFT_RECIPES, RecipeBookEntryUi, RecipeBookHitAction, RecipeBookModel, UiSlotDisplay,
+    anvil_rename_box_rect, build_full_ui_vertices, container_slot_rects,
+    durability_bar_color_and_ratio, enchant_offer_rects, format_enchantment_line,
+    hit_test_container_extra, hit_test_container_slot, hit_test_recipe_book,
+    is_inside_container_panel, is_inside_recipe_book_panel,
 };
 pub use menus::{
     AppScreen, MenuHitAction, MenuState, OptionsTab, build_menu_ui_vertices, hit_test_menu,
@@ -81,6 +83,7 @@ mod tests {
             label: "wooden_pickaxe",
             top_color: [182, 142, 86, 255],
             side_color: [138, 102, 58, 255],
+            ..Default::default()
         };
         let (green, r_high) = durability_bar_color_and_ratio(5, 100).unwrap();
         let (red, r_low) = durability_bar_color_and_ratio(92, 100).unwrap();
@@ -121,5 +124,60 @@ mod tests {
         let cverts = build_full_ui_vertices(&model);
         assert!(cverts.len() > 2400);
         assert_eq!(cverts.len() % 6, 0);
+
+        // Phase 18: Enchanting, Anvil & Grindstone screens + Enchantment tooltips & hit-testing
+        let mut ench_pick = model.inventory_slots[0];
+        ench_pick.set_enchantments(&[(8, 4), (23, 1)]);
+        ench_pick.set_custom_name(Some("Solara Pick"));
+        assert!(ench_pick.enchanted);
+        assert_eq!(format_enchantment_line(8, 4), "EFFICIENCY IV");
+        assert_eq!(format_enchantment_line(23, 1), "MENDING");
+
+        let e_rects = enchant_offer_rects(1280.0, 720.0);
+        model.xp_level = 30;
+        model.container = ContainerWindowModel {
+            open: true,
+            container_id: 3,
+            state_id: 1,
+            menu: ContainerMenuKind::Enchantment,
+            title: "Enchant".into(),
+            slots: vec![ench_pick; 38],
+            enchant_costs: [5, 14, 30],
+            enchant_clue_ids: [8, 40, 13],
+            enchant_clue_lvls: [1, 2, 3],
+            glint_time: 1.5,
+            cursor_px: [e_rects[2][0] + 10.0, e_rects[2][1] + 10.0],
+            hovered_slot: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(
+            hit_test_container_extra(1280.0, 720.0, &model.container, model.container.cursor_px),
+            Some(ContainerExtraHit::EnchantButton(2))
+        );
+        assert!(build_full_ui_vertices(&model).len() > 1000);
+
+        let a_box = anvil_rename_box_rect(1280.0, 720.0);
+        model.container.menu = ContainerMenuKind::Anvil;
+        model.container.slots = vec![ench_pick; 39];
+        model.container.anvil_cost = 6;
+        model.container.anvil_rename_text = "Star Drill".into();
+        model.container.anvil_rename_focused = true;
+        assert_eq!(
+            hit_test_container_extra(
+                1280.0,
+                720.0,
+                &model.container,
+                [a_box[0] + 8.0, a_box[1] + 8.0]
+            ),
+            Some(ContainerExtraHit::AnvilRenameBox)
+        );
+        assert!(build_full_ui_vertices(&model).len() > 1000);
+
+        model.container.menu = ContainerMenuKind::Grindstone;
+        assert_eq!(
+            container_slot_rects(1280.0, 720.0, ContainerMenuKind::Grindstone).len(),
+            39
+        );
+        assert!(build_full_ui_vertices(&model).len() > 900);
     }
 }

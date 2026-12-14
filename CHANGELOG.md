@@ -4,7 +4,18 @@ All notable milestones, architectural additions, and verified changes in `Solara
 
 ---
 
-## [Phase 17 — Title Screen, Singleplayer Local Server Launch, Multiplayer List, `options.txt` & Full `F3` Screen] — 2026-12-14
+## [Phase 18 — Stage 1 Finale: Enchanting, Anvil & Grindstone Screens, Glint Shader, XP Orbs, Crop Stages & Baby Mob Models] — 2026-12-14
+### Added
+- Upgraded `crates/ground-protocol/src/config_play.rs` with `DecodedItemStack` (decoding MC `26.3` `DATA_COMPONENT_TYPE` `damage=3`, `custom_name=6`, `enchantments=13`, `repair_cost=19`, `glint_override=21`, `stored_enchantments=45`, `has_glint()`), `EntityMetadataUpdate` (`DATA_BABY_ID=16`, Sheep `DATA_WOOL_ID=18`, `EXPERIENCE_ORB` `DATA_VALUE=8`), `PlayServerEvent::EntityEvent`, and encoders `encode_container_button_click` (`0x11`), `encode_rename_item` (`0x31`), and `encode_interact_entity` (`0x1A`) with round-trip tests.
+- Added procedural non-cube models in `crates/ground-world/src/block_models.rs` for all crop growth stages (`wheat`/`carrots`/`potatoes` `0..=7`, `beetroots` `0..=3`), `farmland` (`moisture=0..=7`), `enchanting_table`, `anvil`/`chipped_anvil`/`damaged_anvil`, and `grindstone`; marked crops passable in `physics.rs` and `0.0` hardness in `mining.rs`.
+- Added `spawn_love_hearts` and `spawn_bonemeal_sparkles` in `crates/ground-particles/src/lib.rs`.
+- Extended `crates/ground-ui/src/hud_layout.rs` with `ContainerMenuKind::{Enchantment, Anvil, Grindstone}`, `ContainerExtraHit::{EnchantButton, AnvilRenameBox}`, `UiSlotDisplay` inline enchantments/custom_name/glint, animated purple slot glint shimmer (`push_slot_enchant_glint`), multi-line enchantment tooltips (`format_enchantment_line`), interactive Enchanting 3-offer cards, editable Anvil rename box + XP cost banner, and Grindstone layout.
+- Added GPU `glint_pipeline` (`crates/ground-render/src/glint.wgsl` scrolling dual-wave additive violet shimmer shader), glowing 3D `EXPERIENCE_ORB` entity (`entity_type=50`), baby mob scaling (`0.50x` body, `0.78x` head) for Pig/Cow/Sheep/Chicken, sheared Sheep rendering, `ContainerData` dispatch for Enchanting (`0..=9`)/Anvil (`0`)/Furnace (`0..=3`), Enchanting offer button clicks, and live Anvil rename input in `crates/ground-render/src/lib.rs`.
+- Wired mob right-click `c2s::INTERACT`, `ContainerButtonClick`, `RenameItem`, `EntityEvent(18)`, `LevelEvent(1505)`, and Phase 18 Section 11 live E2E assertions (Enchanting Table -> Anvil Rename -> Grindstone XP Orb -> Hoe Tilling -> Crop Planting -> Bone Meal) in `crates/ground-client/src/main.rs` (`41/41` tests + all 5 live E2E modes passing).
+
+---
+
+## [Phase 17 — Title Screen, Singleplayer Local Server Launch, Multiplayer List, `options.txt` & Full `F3` Screen] — 2026-12-14 (`ee1dc46`)
 ### Added
 - Added `crates/ground-ui/src/options.rs` implementing panic-free Minecraft-compatible `options.txt` (`key:value`) parsing/serialization (`renderDistance`, `fov`, `guiScale`, `enableVsync`, `maxFps`, `mouseSensitivity`, `soundCategory_*`, and `12` bindable `KeyAction`s), `servers.dat` local server list persistence, and `SingleplayerWorldEntry` metadata + safe folder sanitization.
 - Added `crates/ground-ui/src/menus.rs` (`AppScreen`, `MenuState`, `MenuHitAction`, `OptionsTab`, `build_menu_ui_vertices`, `hit_test_menu`, `hit_test_pause_menu`) rendering the Title Screen, Singleplayer world list & Create World form, Multiplayer server list with live ping telemetry, Add/Edit Server & Direct Connect forms, tabbed Options (`VIDEO` / `AUDIO` / `CONTROLS` with interactive keybind rebinding), Connecting screen, and clickable `Esc` Pause menu.

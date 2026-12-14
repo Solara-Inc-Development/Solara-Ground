@@ -1620,6 +1620,217 @@ fn build_procedural_state_visual(state_id: u32, bare: &str, cmaps: &BiomeColorma
         return StateVisual::CustomModel(Arc::new(q));
     }
 
+    // 12b. Phase 18 Crop Growth Stage Models (`wheat`, `carrots`, `potatoes` 0..=7, `beetroots` 0..=3)
+    if matches!(bare, "wheat" | "carrots" | "potatoes" | "beetroots") {
+        let max_age = if bare == "beetroots" { 3.0f32 } else { 7.0f32 };
+        let age = state_property(state_id, "age")
+            .and_then(|s| s.parse::<u8>().ok())
+            .unwrap_or(0) as f32;
+        let t = (age / max_age).clamp(0.0, 1.0);
+        let h = 2.5 + t * 12.5;
+        let tint = match bare {
+            "wheat" => {
+                // Bright sprout green -> lush green -> golden ripe wheat at age 7
+                let r = (74.0 + t * 158.0) as u8;
+                let g = (168.0 + t * 24.0) as u8;
+                let b = (42.0 + t * 16.0) as u8;
+                TintSource::Fixed([r, g, b, 255])
+            }
+            "carrots" => {
+                let r = (58.0 + t * 155.0) as u8;
+                let g = (165.0 - t * 35.0) as u8;
+                let b = (44.0 - t * 10.0) as u8;
+                TintSource::Fixed([r, g, b, 255])
+            }
+            "potatoes" => {
+                let r = (66.0 + t * 128.0) as u8;
+                let g = (162.0 + t * 6.0) as u8;
+                let b = (52.0 + t * 22.0) as u8;
+                TintSource::Fixed([r, g, b, 255])
+            }
+            _ => {
+                // Beetroots: green sprouts -> deep crimson-red leaves at age 3
+                let r = (78.0 + t * 116.0) as u8;
+                let g = (158.0 - t * 102.0) as u8;
+                let b = (56.0 - t * 6.0) as u8;
+                TintSource::Fixed([r, g, b, 255])
+            }
+        };
+        let mut q = Vec::with_capacity(24);
+        // Classic Minecraft 4-panel `#` crop silhouette
+        for &z in &[3.6f32, 11.6f32] {
+            push_proc_box(
+                &mut q,
+                [1.0, 0.0, z],
+                [15.0, h, z + 0.8],
+                u16::from(LAYER_TINTED_SOLID),
+                u16::from(LAYER_TINTED_SOLID),
+                tint,
+                false,
+            );
+        }
+        for &x in &[3.6f32, 11.6f32] {
+            push_proc_box(
+                &mut q,
+                [x, 0.0, 1.0],
+                [x + 0.8, h, 15.0],
+                u16::from(LAYER_TINTED_SOLID),
+                u16::from(LAYER_TINTED_SOLID),
+                tint,
+                false,
+            );
+        }
+        return StateVisual::CustomModel(Arc::new(q));
+    }
+
+    // 12c. Farmland (`15/16`-tall tilled soil darkening with `moisture = 0..=7`)
+    if bare == "farmland" {
+        let moist = state_property(state_id, "moisture")
+            .and_then(|s| s.parse::<u8>().ok())
+            .unwrap_or(0);
+        let top_tint = if moist >= 7 {
+            TintSource::Fixed([78, 48, 28, 255])
+        } else if moist > 0 {
+            TintSource::Fixed([108, 70, 40, 255])
+        } else {
+            TintSource::Fixed([145, 102, 62, 255])
+        };
+        let mut q = Vec::with_capacity(6);
+        push_proc_box(
+            &mut q,
+            [0.0, 0.0, 0.0],
+            [16.0, 15.0, 16.0],
+            u16::from(LAYER_TINTED_SOLID),
+            u16::from(LAYER_DIRT),
+            top_tint,
+            true,
+        );
+        return StateVisual::CustomModel(Arc::new(q));
+    }
+
+    // 12d. Enchanting Table (`12/16`-tall obsidian slab + crimson top cloth + turquoise diamond accents)
+    if bare == "enchanting_table" {
+        let mut q = Vec::with_capacity(18);
+        push_proc_box(
+            &mut q,
+            [0.0, 0.0, 0.0],
+            [16.0, 12.0, 16.0],
+            u16::from(LAYER_TINTED_SOLID),
+            u16::from(LAYER_TINTED_SOLID),
+            TintSource::Fixed([32, 22, 48, 255]),
+            true,
+        );
+        push_proc_box(
+            &mut q,
+            [1.0, 12.0, 1.0],
+            [15.0, 12.6, 15.0],
+            u16::from(LAYER_TINTED_SOLID),
+            u16::from(LAYER_TINTED_SOLID),
+            TintSource::Fixed([170, 32, 42, 255]),
+            true,
+        );
+        push_proc_box(
+            &mut q,
+            [5.0, 13.5, 5.5],
+            [11.0, 15.2, 10.5],
+            u16::from(LAYER_TINTED_SOLID),
+            u16::from(LAYER_TINTED_SOLID),
+            TintSource::Fixed([210, 178, 92, 255]),
+            true,
+        );
+        return StateVisual::CustomModel(Arc::new(q));
+    }
+
+    // 12e. Anvil (`anvil`, `chipped_anvil`, `damaged_anvil`) stepped iron silhouette
+    if matches!(bare, "anvil" | "chipped_anvil" | "damaged_anvil") {
+        let facing = state_property(state_id, "facing").unwrap_or("north");
+        let iron_tint = match bare {
+            "damaged_anvil" => TintSource::Fixed([62, 62, 66, 255]),
+            "chipped_anvil" => TintSource::Fixed([74, 74, 78, 255]),
+            _ => TintSource::Fixed([86, 86, 92, 255]),
+        };
+        let mut q = Vec::with_capacity(24);
+        // Base foot
+        push_proc_box(
+            &mut q,
+            [2.0, 0.0, 2.0],
+            [14.0, 4.0, 14.0],
+            u16::from(LAYER_TINTED_SOLID),
+            u16::from(LAYER_TINTED_SOLID),
+            iron_tint,
+            true,
+        );
+        // Step plate
+        push_proc_box(
+            &mut q,
+            [3.0, 4.0, 4.0],
+            [13.0, 5.0, 12.0],
+            u16::from(LAYER_TINTED_SOLID),
+            u16::from(LAYER_TINTED_SOLID),
+            iron_tint,
+            true,
+        );
+        // Narrow waist
+        push_proc_box(
+            &mut q,
+            [4.0, 5.0, 6.0],
+            [12.0, 10.0, 10.0],
+            u16::from(LAYER_TINTED_SOLID),
+            u16::from(LAYER_TINTED_SOLID),
+            iron_tint,
+            true,
+        );
+        // Wide hammering top
+        push_proc_box(
+            &mut q,
+            [0.0, 10.0, 3.0],
+            [16.0, 16.0, 13.0],
+            u16::from(LAYER_TINTED_SOLID),
+            u16::from(LAYER_TINTED_SOLID),
+            iron_tint,
+            true,
+        );
+        rotate_box_y_quads(&mut q, facing_y_deg_from_north(facing));
+        return StateVisual::CustomModel(Arc::new(q));
+    }
+
+    // 12f. Grindstone (stone grinding wheel + oak support legs)
+    if bare == "grindstone" {
+        let facing = state_property(state_id, "facing").unwrap_or("north");
+        let mut q = Vec::with_capacity(18);
+        // Stone wheel
+        push_proc_box(
+            &mut q,
+            [4.0, 4.0, 2.0],
+            [12.0, 16.0, 14.0],
+            u16::from(LAYER_STONE),
+            u16::from(LAYER_STONE),
+            TintSource::None,
+            true,
+        );
+        // Left & right oak legs
+        push_proc_box(
+            &mut q,
+            [2.0, 0.0, 6.0],
+            [4.0, 11.0, 10.0],
+            u16::from(LAYER_OAK_PLANKS),
+            u16::from(LAYER_OAK_PLANKS),
+            TintSource::None,
+            true,
+        );
+        push_proc_box(
+            &mut q,
+            [12.0, 0.0, 6.0],
+            [14.0, 11.0, 10.0],
+            u16::from(LAYER_OAK_PLANKS),
+            u16::from(LAYER_OAK_PLANKS),
+            TintSource::None,
+            true,
+        );
+        rotate_box_y_quads(&mut q, facing_y_deg_from_north(facing));
+        return StateVisual::CustomModel(Arc::new(q));
+    }
+
     // 13. Full-Cube Blocks (including `axis = x | y | z` logs & biome-tinted grass/leaves/water!)
     let axis = state_property(state_id, "axis").unwrap_or("y");
     let mut faces = [FullCubeFace {
@@ -1728,6 +1939,37 @@ mod tests {
             !reg.is_opaque_full_cube(slab_base),
             "single slab must use CustomModel path"
         );
+
+        // Phase 18: Crop growth stage heights, farmland, enchanting table, anvil & grindstone
+        let wheat_0 = generated_blocks::default_state_by_name("wheat").unwrap();
+        let wheat_7 = generated_blocks::with_state_property(wheat_0, "age", "7").unwrap();
+        let StateVisual::CustomModel(q0) = reg.state_visual(wheat_0) else {
+            panic!("expected CustomModel for wheat[age=0]");
+        };
+        let StateVisual::CustomModel(q7) = reg.state_visual(wheat_7) else {
+            panic!("expected CustomModel for wheat[age=7]");
+        };
+        let max_y_0 = q0
+            .iter()
+            .flat_map(|q| q.positions.iter().map(|c| c[1]))
+            .fold(0.0f32, f32::max);
+        let max_y_7 = q7
+            .iter()
+            .flat_map(|q| q.positions.iter().map(|c| c[1]))
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_y_7 > max_y_0 + 0.5,
+            "mature wheat should be taller than sprout"
+        );
+
+        let table = generated_blocks::default_state_by_name("enchanting_table").unwrap();
+        let anvil = generated_blocks::default_state_by_name("anvil").unwrap();
+        let grindstone = generated_blocks::default_state_by_name("grindstone").unwrap();
+        let farmland = generated_blocks::default_state_by_name("farmland").unwrap();
+        assert!(!reg.is_opaque_full_cube(table));
+        assert!(!reg.is_opaque_full_cube(anvil));
+        assert!(!reg.is_opaque_full_cube(grindstone));
+        assert!(!reg.is_opaque_full_cube(farmland));
     }
 
     #[test]

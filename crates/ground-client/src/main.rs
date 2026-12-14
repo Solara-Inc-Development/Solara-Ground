@@ -14,20 +14,21 @@ use ground_data::generated_items::id as item_id;
 use ground_data::{ClientToolCategory, ClientToolTier, entity_hitbox, item_tool_spec};
 use ground_protocol::client::{ClientConnection, login_online, ping_server};
 use ground_protocol::config_play::{
-    PlayServerEvent, PlayerInputFlags, RemotePlayerInfo, SoundHolder, WireRecipeDisplay,
-    bootstrap_play_session, complete_configuration, encode_abort_destroy_block,
-    encode_attack_entity, encode_chat_command, encode_chat_message, encode_container_click,
-    encode_container_close, encode_move_player_pos_rot, encode_perform_respawn,
-    encode_place_recipe, encode_player_input, encode_recipe_book_change_settings,
-    encode_request_command_suggestions, encode_set_carried_item, encode_start_destroy_block,
-    encode_stop_destroy_block, encode_swing_arm, encode_use_item_air, encode_use_item_on,
-    encode_use_item_on_cursor, read_next_play_event,
+    DecodedItemStack, PlayServerEvent, PlayerInputFlags, RemotePlayerInfo, SoundHolder,
+    WireRecipeDisplay, bootstrap_play_session, complete_configuration, encode_abort_destroy_block,
+    encode_attack_entity, encode_chat_command, encode_chat_message, encode_container_button_click,
+    encode_container_click, encode_container_close, encode_interact_entity,
+    encode_move_player_pos_rot, encode_perform_respawn, encode_place_recipe, encode_player_input,
+    encode_recipe_book_change_settings, encode_rename_item, encode_request_command_suggestions,
+    encode_set_carried_item, encode_start_destroy_block, encode_stop_destroy_block,
+    encode_swing_arm, encode_use_item_air, encode_use_item_on, encode_use_item_on_cursor,
+    read_next_play_event,
 };
 use ground_protocol::generated_packets;
 use ground_protocol::packets::ProfileProperty;
 use ground_render::{
     ClientWindowAction, EnterWorldPayload, Frustum, LiveRenderBridge, RemoteEntityVisual,
-    RenderSceneUpdate, VoxelCamera, WindowLaunchConfig, WorldSectionMesh,
+    RenderSceneUpdate, SceneItemStack, VoxelCamera, WindowLaunchConfig, WorldSectionMesh,
     build_frustum_culled_indirect_cmds, pack_mega_mesh_batch, run_voxel_window,
 };
 use ground_ui::{
@@ -53,6 +54,18 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use tracing::info;
 use uuid::Uuid;
+
+fn to_scene_item(st: DecodedItemStack) -> SceneItemStack {
+    let glint = st.has_glint();
+    SceneItemStack {
+        item_id: st.item_id,
+        count: st.count,
+        damage: st.damage,
+        enchantments: st.enchantments,
+        glint,
+        custom_name: st.custom_name,
+    }
+}
 
 #[derive(Parser, Debug)]
 #[command(
@@ -703,6 +716,41 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                     yaw_deg,
                                     pitch_deg,
                                 }) => {
+                                    // First check if aiming at an interactable mob (Shears / breeding food) within 4.5 blocks
+                                    let mob_target = entities
+                                        .values()
+                                        .filter(|e| {
+                                            matches!(
+                                                e.entity_type,
+                                                ground_data::generated_entities::id::PIG
+                                                    | ground_data::generated_entities::id::COW
+                                                    | ground_data::generated_entities::id::SHEEP
+                                                    | ground_data::generated_entities::id::CHICKEN
+                                            )
+                                        })
+                                        .filter_map(|e| {
+                                            let dx = f64::from(e.feet_pos.x) - eye_pos[0];
+                                            let dy = f64::from(e.feet_pos.y + 0.6) - eye_pos[1];
+                                            let dz = f64::from(e.feet_pos.z) - eye_pos[2];
+                                            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+                                            if dist <= 4.5 && dist > 0.1 {
+                                                let dot = (dx * look_dir[0] + dy * look_dir[1] + dz * look_dir[2]) / dist;
+                                                (dot > 0.88).then_some((e.entity_id, dist))
+                                            } else {
+                                                None
+                                            }
+                                        })
+                                        .min_by(|a, b| a.1.total_cmp(&b.1))
+                                        .map(|(id, _)| id);
+                                    if let Some(target_eid) = mob_target {
+                                        let _ = conn
+                                            .send_packet(
+                                                c2s::INTERACT,
+                                                &encode_interact_entity(target_eid, 0, false),
+                                            )
+                                            .await;
+                                        continue;
+                                    }
                                     let hit_fluid_sources = inv_items[last_selected_slot.min(8)] == item_id::BUCKET;
                                     if let Some(hit) = raycast_blocks_with_fluids(&world_map, eye_pos, look_dir, 6.0, hit_fluid_sources) {
                                         sfx.trigger_spatial(
@@ -766,6 +814,22 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                             carried,
                                         ),
                                     ).await;
+                                }
+                                Ok(ClientWindowAction::ContainerButtonClick {
+                                    container_id,
+                                    button_id,
+                                }) => {
+                                    let _ = conn
+                                        .send_packet(
+                                            c2s::CONTAINER_BUTTON_CLICK,
+                                            &encode_container_button_click(container_id, button_id),
+                                        )
+                                        .await;
+                                }
+                                Ok(ClientWindowAction::RenameItem { name }) => {
+                                    let _ = conn
+                                        .send_packet(c2s::RENAME_ITEM, &encode_rename_item(&name))
+                                        .await;
                                 }
                                 Ok(ClientWindowAction::ContainerClose(cid)) => {
                                     let _ = conn.send_packet(
@@ -939,6 +1003,7 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                         feet_pos: Vec3::new(ent.position[0] as f32, ent.position[1] as f32, ent.position[2] as f32),
                                         yaw_deg: ent.yaw_deg,
                                         sneaking: false,
+                                        ..Default::default()
                                     },
                                 );
                                 if ent.entity_type == ground_protocol::config_play::ENTITY_TYPE_PLAYER
@@ -963,6 +1028,9 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                 on_fire,
                                 sneaking,
                                 air_supply,
+                                is_baby,
+                                sheared,
+                                xp_value,
                                 ..
                             } => {
                                 if entity_id == local_entity_id {
@@ -972,7 +1040,21 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                     });
                                 } else if let Some(e) = entities.get_mut(&entity_id) {
                                     e.sneaking = sneaking;
+                                    if let Some(b) = is_baby {
+                                        e.is_baby = b;
+                                    }
+                                    if let Some(sh) = sheared {
+                                        e.sheared = sh;
+                                    }
+                                    if let Some(xv) = xp_value {
+                                        e.xp_value = xv;
+                                    }
                                     let _ = scene_tx.send(RenderSceneUpdate::Entities(entities.values().copied().collect()));
+                                }
+                            }
+                            PlayServerEvent::EntityEvent { entity_id, status: 18 } => {
+                                if let Some(e) = entities.get(&entity_id) {
+                                    let _ = scene_tx.send(RenderSceneUpdate::LoveHeartParticles(e.feet_pos));
                                 }
                             }
                             PlayServerEvent::BlockDestruction { breaker_id, pos, progress } => {
@@ -1003,11 +1085,14 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                             PlayServerEvent::SetTime { day_time, .. } => {
                                 let _ = scene_tx.send(RenderSceneUpdate::DayTime(day_time));
                             }
-                            PlayServerEvent::SetPlayerInventory { slot, item_id, count, damage } => {
+                            PlayServerEvent::SetPlayerInventory { slot, item } => {
                                 if slot < inv_items.len() {
-                                    inv_items[slot] = if count > 0 { item_id } else { 0 };
+                                    inv_items[slot] = if item.count > 0 { item.item_id } else { 0 };
                                 }
-                                let _ = scene_tx.send(RenderSceneUpdate::InventorySlot { slot, item_id, count, damage });
+                                let _ = scene_tx.send(RenderSceneUpdate::InventorySlot {
+                                    slot,
+                                    item: to_scene_item(item),
+                                });
                             }
                             PlayServerEvent::OpenScreen { container_id, menu_type, title } => {
                                 let _ = scene_tx.send(RenderSceneUpdate::OpenScreen {
@@ -1020,8 +1105,8 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                 let _ = scene_tx.send(RenderSceneUpdate::ContainerContent {
                                     container_id,
                                     state_id,
-                                    items,
-                                    carried,
+                                    items: items.into_iter().map(to_scene_item).collect(),
+                                    carried: to_scene_item(carried),
                                 });
                             }
                             PlayServerEvent::ContainerSetSlot { container_id, state_id, slot, item } => {
@@ -1029,7 +1114,7 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                     container_id,
                                     state_id,
                                     slot,
-                                    item,
+                                    item: to_scene_item(item),
                                 });
                             }
                             PlayServerEvent::ContainerSetData { container_id, id, value } => {
@@ -1153,6 +1238,9 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                     pos: [pos.0, pos.1, pos.2],
                                     state_id: data.max(0) as u32,
                                 });
+                            }
+                            PlayServerEvent::LevelEvent { event_type: 1505, pos, .. } => {
+                                let _ = scene_tx.send(RenderSceneUpdate::BoneMealParticles([pos.0, pos.1, pos.2]));
                             }
                             PlayServerEvent::WeatherRain(raining) => {
                                 let _ = scene_tx.send(RenderSceneUpdate::WeatherRain(raining));
@@ -1574,10 +1662,10 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
         .await?;
     let mut saw_crafted_inv_slot = false;
     for _ in 0..1024 {
-        if let PlayServerEvent::SetPlayerInventory { item_id, count, .. } =
+        if let PlayServerEvent::SetPlayerInventory { item, .. } =
             read_next_play_event(&mut conn_a).await?
-            && item_id == ground_data::generated_items::id::CRAFTING_TABLE
-            && count >= 1
+            && item.item_id == ground_data::generated_items::id::CRAFTING_TABLE
+            && item.count >= 1
         {
             saw_crafted_inv_slot = true;
             break;
@@ -1668,13 +1756,11 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
         )
         .await?;
     for _ in 0..1024 {
-        if let PlayServerEvent::SetPlayerInventory {
-            slot: 0,
-            item_id,
-            count: 1,
-            damage: 0,
-        } = read_next_play_event(&mut conn_b).await?
-            && item_id == ground_data::generated_items::id::IRON_PICKAXE
+        if let PlayServerEvent::SetPlayerInventory { slot: 0, item } =
+            read_next_play_event(&mut conn_b).await?
+            && item.item_id == ground_data::generated_items::id::IRON_PICKAXE
+            && item.count == 1
+            && item.damage == 0
         {
             break;
         }
@@ -1727,12 +1813,11 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
             PlayServerEvent::TakeItemEntity { amount, .. } if amount >= 1 => {
                 saw_item_pickup = true;
             }
-            PlayServerEvent::SetPlayerInventory {
-                slot: 0,
-                item_id,
-                count: 1,
-                damage,
-            } if item_id == ground_data::generated_items::id::IRON_PICKAXE && damage >= 1 => {
+            PlayServerEvent::SetPlayerInventory { slot: 0, item }
+                if item.item_id == ground_data::generated_items::id::IRON_PICKAXE
+                    && item.count == 1
+                    && item.damage >= 1 =>
+            {
                 saw_pickaxe_wear = true;
             }
             _ => {}
@@ -1836,13 +1921,10 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
         .await?;
     let mut saw_armor_slot = false;
     for _ in 0..1024 {
-        if let PlayServerEvent::SetPlayerInventory {
-            slot: 38,
-            item_id,
-            count: 1,
-            ..
-        } = read_next_play_event(&mut conn_a).await?
-            && item_id == ground_data::generated_items::id::IRON_CHESTPLATE
+        if let PlayServerEvent::SetPlayerInventory { slot: 38, item } =
+            read_next_play_event(&mut conn_a).await?
+            && item.item_id == ground_data::generated_items::id::IRON_CHESTPLATE
+            && item.count == 1
         {
             saw_armor_slot = true;
             break;
@@ -1981,8 +2063,8 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
                 ..
             } if Some(container_id) == opened_cid => {
                 opened_sid = state_id;
-                planks_slot = items.iter().position(|&(iid, cnt, _)| {
-                    iid == ground_data::generated_items::id::OAK_PLANKS && cnt >= 2
+                planks_slot = items.iter().position(|it| {
+                    it.item_id == ground_data::generated_items::id::OAK_PLANKS && it.count >= 2
                 });
                 break;
             }
@@ -2020,8 +2102,8 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
             ..
         } = read_next_play_event(&mut conn_a).await?
             && container_id == cid
-            && items.first().is_some_and(|&(iid, cnt, _)| {
-                iid == ground_data::generated_items::id::STICK && cnt == 4
+            && items.first().is_some_and(|it| {
+                it.item_id == ground_data::generated_items::id::STICK && it.count == 4
             })
         {
             saw_stick_output = true;
@@ -2043,8 +2125,8 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
             ..
         } = read_next_play_event(&mut conn_a).await?
             && container_id == cid
-            && items.first().is_some_and(|&(iid, cnt, _)| {
-                iid == ground_data::generated_items::id::STICK && cnt == 4
+            && items.first().is_some_and(|it| {
+                it.item_id == ground_data::generated_items::id::STICK && it.count == 4
             })
         {
             saw_place_recipe = true;
@@ -2071,13 +2153,10 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
         .send_packet(c2s::CHAT_COMMAND, &encode_chat_command("give oak_slab 2"))
         .await?;
     for _ in 0..1024 {
-        if let PlayServerEvent::SetPlayerInventory {
-            slot: 0,
-            item_id,
-            count: 2,
-            ..
-        } = read_next_play_event(&mut conn_a).await?
-            && item_id == ground_data::generated_items::id::OAK_SLAB
+        if let PlayServerEvent::SetPlayerInventory { slot: 0, item } =
+            read_next_play_event(&mut conn_a).await?
+            && item.item_id == ground_data::generated_items::id::OAK_SLAB
+            && item.count == 2
         {
             break;
         }
@@ -2114,13 +2193,10 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
         .send_packet(c2s::CHAT_COMMAND, &encode_chat_command("give oak_stairs 1"))
         .await?;
     for _ in 0..1024 {
-        if let PlayServerEvent::SetPlayerInventory {
-            slot: 0,
-            item_id,
-            count: 1,
-            ..
-        } = read_next_play_event(&mut conn_a).await?
-            && item_id == ground_data::generated_items::id::OAK_STAIRS
+        if let PlayServerEvent::SetPlayerInventory { slot: 0, item } =
+            read_next_play_event(&mut conn_a).await?
+            && item.item_id == ground_data::generated_items::id::OAK_STAIRS
+            && item.count == 1
         {
             break;
         }
@@ -2164,13 +2240,10 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
         )
         .await?;
     for _ in 0..1024 {
-        if let PlayServerEvent::SetPlayerInventory {
-            slot: 0,
-            item_id,
-            count: 1,
-            ..
-        } = read_next_play_event(&mut conn_a).await?
-            && item_id == item_id::LAVA_BUCKET
+        if let PlayServerEvent::SetPlayerInventory { slot: 0, item } =
+            read_next_play_event(&mut conn_a).await?
+            && item.item_id == item_id::LAVA_BUCKET
+            && item.count == 1
         {
             break;
         }
@@ -2205,13 +2278,10 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
         )
         .await?;
     for _ in 0..1024 {
-        if let PlayServerEvent::SetPlayerInventory {
-            slot: 0,
-            item_id,
-            count: 1,
-            ..
-        } = read_next_play_event(&mut conn_a).await?
-            && item_id == item_id::WATER_BUCKET
+        if let PlayServerEvent::SetPlayerInventory { slot: 0, item } =
+            read_next_play_event(&mut conn_a).await?
+            && item.item_id == item_id::WATER_BUCKET
+            && item.count == 1
         {
             break;
         }
@@ -2242,13 +2312,10 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
         .await?;
     let mut refilled_water_bucket = false;
     for _ in 0..1024 {
-        if let PlayServerEvent::SetPlayerInventory {
-            slot: 0,
-            item_id,
-            count: 1,
-            ..
-        } = read_next_play_event(&mut conn_a).await?
-            && item_id == item_id::WATER_BUCKET
+        if let PlayServerEvent::SetPlayerInventory { slot: 0, item } =
+            read_next_play_event(&mut conn_a).await?
+            && item.item_id == item_id::WATER_BUCKET
+            && item.count == 1
         {
             refilled_water_bucket = true;
             break;
@@ -2323,6 +2390,380 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
         bail!("expected 64x64 classic/slim player skin and 64x32 cape meshes to be non-empty");
     }
 
+    // 11. Phase 18 Live E2E: Enchanting Table, Anvil Rename, Grindstone XP Orb, Hoe Tilling, Crop Planting & Bone Meal!
+    conn_a
+        .send_packet(c2s::CHAT_COMMAND, &encode_chat_command("xp 1500"))
+        .await?;
+    conn_a
+        .send_packet(c2s::CHAT_COMMAND, &encode_chat_command("clear"))
+        .await?;
+    conn_a
+        .send_packet(c2s::SET_CARRIED_ITEM, &encode_set_carried_item(0))
+        .await?;
+    conn_a
+        .send_packet(
+            c2s::CHAT_COMMAND,
+            &encode_chat_command("give diamond_pickaxe 1"),
+        )
+        .await?;
+    conn_a
+        .send_packet(
+            c2s::CHAT_COMMAND,
+            &encode_chat_command("give lapis_lazuli 8"),
+        )
+        .await?;
+    conn_a
+        .send_packet(
+            c2s::CHAT_COMMAND,
+            &encode_chat_command("setblock 9 -58 9 enchanting_table"),
+        )
+        .await?;
+    conn_a
+        .send_packet(c2s::USE_ITEM_ON, &encode_use_item_on((9, -58, 9), 1, 96))
+        .await?;
+
+    let mut ench_cid = None;
+    let mut ench_sid = 0;
+    let mut pick_slot = None;
+    let mut lapis_slot = None;
+    for _ in 0..1024 {
+        match read_next_play_event(&mut conn_a).await? {
+            PlayServerEvent::OpenScreen {
+                container_id,
+                menu_type: 13,
+                ..
+            } => ench_cid = Some(container_id),
+            PlayServerEvent::ContainerSetContent {
+                container_id,
+                state_id,
+                items,
+                ..
+            } if Some(container_id) == ench_cid => {
+                ench_sid = state_id;
+                pick_slot = items
+                    .iter()
+                    .position(|it| it.item_id == item_id::DIAMOND_PICKAXE);
+                lapis_slot = items
+                    .iter()
+                    .position(|it| it.item_id == item_id::LAPIS_LAZULI);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let ecid = ench_cid.context("expected OPEN_SCREEN (menu 13 = Enchantment)")?;
+    let p_s = pick_slot.context("expected diamond_pickaxe in Enchantment slots")?;
+    let l_s = lapis_slot.context("expected lapis_lazuli in Enchantment slots")?;
+
+    // Place pickaxe into slot 0 and lapis into slot 1, then click offer 0!
+    conn_a
+        .send_packet(
+            c2s::CONTAINER_CLICK,
+            &encode_container_click(ecid, ench_sid, p_s as i16, 0, 1, (0, 0)),
+        )
+        .await?;
+    conn_a
+        .send_packet(
+            c2s::CONTAINER_CLICK,
+            &encode_container_click(ecid, ench_sid + 1, l_s as i16, 0, 1, (0, 0)),
+        )
+        .await?;
+    let mut saw_enchant_offer_cost = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::ContainerSetData {
+            container_id,
+            id: 0,
+            value,
+        } = read_next_play_event(&mut conn_a).await?
+            && container_id == ecid
+            && value >= 1
+        {
+            saw_enchant_offer_cost = true;
+            break;
+        }
+    }
+    if !saw_enchant_offer_cost {
+        bail!("expected Enchanting Table CONTAINER_SET_DATA offer cost >= 1");
+    }
+    conn_a
+        .send_packet(
+            c2s::CONTAINER_BUTTON_CLICK,
+            &encode_container_button_click(ecid, 0),
+        )
+        .await?;
+    let mut saw_enchanted_pick = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::ContainerSetContent {
+            container_id,
+            items,
+            ..
+        } = read_next_play_event(&mut conn_a).await?
+            && container_id == ecid
+            && items
+                .first()
+                .is_some_and(|it| it.item_id == item_id::DIAMOND_PICKAXE && it.has_glint())
+        {
+            saw_enchanted_pick = true;
+            break;
+        }
+    }
+    if !saw_enchanted_pick {
+        bail!("expected CONTAINER_BUTTON_CLICK(0) to enchant diamond_pickaxe with glint");
+    }
+    conn_a
+        .send_packet(c2s::CONTAINER_CLOSE, &encode_container_close(ecid))
+        .await?;
+
+    // Anvil Rename E2E (`OPEN_SCREEN` menu 8 + `RENAME_ITEM`)
+    conn_a
+        .send_packet(
+            c2s::CHAT_COMMAND,
+            &encode_chat_command("setblock 10 -58 9 anvil"),
+        )
+        .await?;
+    conn_a
+        .send_packet(c2s::USE_ITEM_ON, &encode_use_item_on((10, -58, 9), 1, 97))
+        .await?;
+    let mut anvil_cid = None;
+    let mut anvil_sid = 0;
+    let mut anvil_pick_slot = None;
+    for _ in 0..1024 {
+        match read_next_play_event(&mut conn_a).await? {
+            PlayServerEvent::OpenScreen {
+                container_id,
+                menu_type: 8,
+                ..
+            } => anvil_cid = Some(container_id),
+            PlayServerEvent::ContainerSetContent {
+                container_id,
+                state_id,
+                items,
+                ..
+            } if Some(container_id) == anvil_cid => {
+                anvil_sid = state_id;
+                anvil_pick_slot = items
+                    .iter()
+                    .position(|it| it.item_id == item_id::DIAMOND_PICKAXE && it.has_glint());
+                break;
+            }
+            _ => {}
+        }
+    }
+    let acid = anvil_cid.context("expected OPEN_SCREEN (menu 8 = Anvil)")?;
+    let ap_s = anvil_pick_slot.context("expected enchanted diamond_pickaxe in Anvil slots")?;
+    conn_a
+        .send_packet(
+            c2s::CONTAINER_CLICK,
+            &encode_container_click(acid, anvil_sid, ap_s as i16, 0, 1, (0, 0)),
+        )
+        .await?;
+    conn_a
+        .send_packet(c2s::RENAME_ITEM, &encode_rename_item("Solara Pick"))
+        .await?;
+    let mut saw_renamed_output = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::ContainerSetSlot {
+            container_id,
+            slot: 2,
+            item,
+            ..
+        } = read_next_play_event(&mut conn_a).await?
+            && container_id == acid
+            && item.custom_name.as_deref() == Some("Solara Pick")
+        {
+            saw_renamed_output = true;
+            break;
+        }
+    }
+    if !saw_renamed_output {
+        bail!("expected Anvil RENAME_ITEM to produce 'Solara Pick' in output slot 2");
+    }
+    conn_a
+        .send_packet(c2s::CONTAINER_CLOSE, &encode_container_close(acid))
+        .await?;
+
+    // Grindstone Disenchant E2E (`OPEN_SCREEN` menu 15 -> spawns EXPERIENCE_ORB entity type 50!)
+    conn_a
+        .send_packet(
+            c2s::CHAT_COMMAND,
+            &encode_chat_command("setblock 11 -58 9 grindstone"),
+        )
+        .await?;
+    conn_a
+        .send_packet(c2s::USE_ITEM_ON, &encode_use_item_on((11, -58, 9), 1, 98))
+        .await?;
+    let mut grind_cid = None;
+    let mut grind_sid = 0;
+    let mut grind_pick_slot = None;
+    for _ in 0..1024 {
+        match read_next_play_event(&mut conn_a).await? {
+            PlayServerEvent::OpenScreen {
+                container_id,
+                menu_type: 15,
+                ..
+            } => grind_cid = Some(container_id),
+            PlayServerEvent::ContainerSetContent {
+                container_id,
+                state_id,
+                items,
+                ..
+            } if Some(container_id) == grind_cid => {
+                grind_sid = state_id;
+                grind_pick_slot = items
+                    .iter()
+                    .position(|it| it.item_id == item_id::DIAMOND_PICKAXE && it.has_glint());
+                break;
+            }
+            _ => {}
+        }
+    }
+    let gcid = grind_cid.context("expected OPEN_SCREEN (menu 15 = Grindstone)")?;
+    let gp_s = grind_pick_slot.context("expected enchanted pick in Grindstone")?;
+    conn_a
+        .send_packet(
+            c2s::CONTAINER_CLICK,
+            &encode_container_click(gcid, grind_sid, gp_s as i16, 0, 1, (0, 0)),
+        )
+        .await?;
+    conn_a
+        .send_packet(
+            c2s::CONTAINER_CLICK,
+            &encode_container_click(gcid, grind_sid + 1, 2, 0, 1, (0, 0)),
+        )
+        .await?;
+    let mut saw_xp_orb = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::AddEntity(ent) = read_next_play_event(&mut conn_a).await?
+            && ent.entity_type == ground_data::generated_entities::id::EXPERIENCE_ORB as i32
+        {
+            saw_xp_orb = true;
+            break;
+        }
+    }
+    if !saw_xp_orb {
+        bail!("expected Grindstone disenchant to spawn live EXPERIENCE_ORB entity");
+    }
+    conn_a
+        .send_packet(c2s::CONTAINER_CLOSE, &encode_container_close(gcid))
+        .await?;
+
+    // Farming E2E: Hoe Till dirt -> Farmland, plant wheat_seeds -> wheat[age=0], Bone Meal -> age >= 2 + LEVEL_EVENT(1505)!
+    conn_a
+        .send_packet(c2s::CHAT_COMMAND, &encode_chat_command("clear"))
+        .await?;
+    conn_a
+        .send_packet(c2s::SET_CARRIED_ITEM, &encode_set_carried_item(0))
+        .await?;
+    conn_a
+        .send_packet(
+            c2s::CHAT_COMMAND,
+            &encode_chat_command("setblock 7 -59 12 dirt"),
+        )
+        .await?;
+    conn_a
+        .send_packet(
+            c2s::CHAT_COMMAND,
+            &encode_chat_command("setblock 7 -58 12 air"),
+        )
+        .await?;
+    conn_a
+        .send_packet(c2s::CHAT_COMMAND, &encode_chat_command("give iron_hoe 1"))
+        .await?;
+    for _ in 0..1024 {
+        if let PlayServerEvent::SetPlayerInventory { slot: 0, item } =
+            read_next_play_event(&mut conn_a).await?
+            && item.item_id == item_id::IRON_HOE
+        {
+            break;
+        }
+    }
+    conn_a
+        .send_packet(c2s::USE_ITEM_ON, &encode_use_item_on((7, -59, 12), 1, 99))
+        .await?;
+    let mut saw_farmland = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::BlockUpdate {
+            pos: (7, -59, 12),
+            state_id,
+        } = read_next_play_event(&mut conn_a).await?
+            && ground_world::generated_blocks::block_by_state_id(state_id)
+                .is_some_and(|b| b.name == "minecraft:farmland")
+        {
+            saw_farmland = true;
+            break;
+        }
+    }
+    if !saw_farmland {
+        bail!("expected iron_hoe right-click on dirt to till minecraft:farmland");
+    }
+    conn_a
+        .send_packet(c2s::CHAT_COMMAND, &encode_chat_command("clear"))
+        .await?;
+    conn_a
+        .send_packet(
+            c2s::CHAT_COMMAND,
+            &encode_chat_command("give wheat_seeds 1"),
+        )
+        .await?;
+    for _ in 0..1024 {
+        if let PlayServerEvent::SetPlayerInventory { slot: 0, item } =
+            read_next_play_event(&mut conn_a).await?
+            && item.item_id == item_id::WHEAT_SEEDS
+        {
+            break;
+        }
+    }
+    conn_a
+        .send_packet(c2s::USE_ITEM_ON, &encode_use_item_on((7, -59, 12), 1, 100))
+        .await?;
+    let mut saw_wheat_planted = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::BlockUpdate {
+            pos: (7, -58, 12),
+            state_id,
+        } = read_next_play_event(&mut conn_a).await?
+            && ground_world::generated_blocks::block_by_state_id(state_id)
+                .is_some_and(|b| b.name == "minecraft:wheat")
+        {
+            saw_wheat_planted = true;
+            break;
+        }
+    }
+    if !saw_wheat_planted {
+        bail!("expected wheat_seeds click on farmland to plant minecraft:wheat");
+    }
+    conn_a
+        .send_packet(c2s::CHAT_COMMAND, &encode_chat_command("give bone_meal 2"))
+        .await?;
+    for _ in 0..1024 {
+        if let PlayServerEvent::SetPlayerInventory { slot: 0, item } =
+            read_next_play_event(&mut conn_a).await?
+            && item.item_id == item_id::BONE_MEAL
+        {
+            break;
+        }
+    }
+    conn_a
+        .send_packet(c2s::USE_ITEM_ON, &encode_use_item_on((7, -58, 12), 1, 101))
+        .await?;
+    let mut saw_bonemeal_growth = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::BlockUpdate {
+            pos: (7, -58, 12),
+            state_id,
+        } = read_next_play_event(&mut conn_a).await?
+            && ground_world::generated_blocks::state_property(state_id, "age")
+                .and_then(|s| s.parse::<u8>().ok())
+                .is_some_and(|age| age >= 2)
+        {
+            saw_bonemeal_growth = true;
+            break;
+        }
+    }
+    if !saw_bonemeal_growth {
+        bail!("expected bone_meal on wheat[age=0] to grow wheat to age >= 2");
+    }
+
     // Exercise 3D entities (including Chicken/Skeleton/Spider/Creeper/Arrow) + 3D particles/rain + F5 local player + UI
     let mut pw = ground_particles::ParticleWorld::new();
     pw.spawn_block_break([8, -59, 7], [128, 128, 132, 255]);
@@ -2336,6 +2777,7 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
                 feet_pos: Vec3::new(8.0, -58.0, 8.0),
                 yaw_deg: 90.0,
                 sneaking: false,
+                ..Default::default()
             },
             RemoteEntityVisual {
                 entity_id: 9001,
@@ -2343,6 +2785,7 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
                 feet_pos: Vec3::new(10.0, -58.0, 8.0),
                 yaw_deg: 0.0,
                 sneaking: false,
+                ..Default::default()
             },
             RemoteEntityVisual {
                 entity_id: 9002,
@@ -2350,6 +2793,7 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
                 feet_pos: Vec3::new(12.0, -58.0, 8.0),
                 yaw_deg: 45.0,
                 sneaking: false,
+                ..Default::default()
             },
             RemoteEntityVisual {
                 entity_id: 9003,
@@ -2357,6 +2801,7 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
                 feet_pos: Vec3::new(14.0, -58.0, 8.0),
                 yaw_deg: 180.0,
                 sneaking: false,
+                ..Default::default()
             },
             RemoteEntityVisual {
                 entity_id: 9004,
@@ -2364,6 +2809,8 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
                 feet_pos: Vec3::new(6.0, -58.0, 8.0),
                 yaw_deg: 270.0,
                 sneaking: false,
+                is_baby: true,
+                ..Default::default()
             },
             RemoteEntityVisual {
                 entity_id: 9005,
@@ -2371,6 +2818,14 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
                 feet_pos: Vec3::new(8.0, -56.5, 10.0),
                 yaw_deg: 0.0,
                 sneaking: false,
+                ..Default::default()
+            },
+            RemoteEntityVisual {
+                entity_id: 9006,
+                entity_type: ground_data::generated_entities::id::EXPERIENCE_ORB,
+                feet_pos: Vec3::new(7.0, -57.5, 9.0),
+                xp_value: 5,
+                ..Default::default()
             },
         ],
         Some(RemoteEntityVisual {
@@ -2379,6 +2834,7 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
             feet_pos: Vec3::new(8.0, -58.0, 6.0),
             yaw_deg: 0.0,
             sneaking: true,
+            ..Default::default()
         }),
         pw.particles(),
         Some([8, -59, 8]),
@@ -2408,12 +2864,14 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
             ("SPEED 20S".into(), [92, 212, 250, 245]),
             ("NIGHT VIS 30S".into(), [112, 242, 148, 245]),
         ],
-        chat_lines: vec!["Playable Phase 16 OGG Sounds & 64x64 Skins/Capes verified!".into()],
+        chat_lines: vec![
+            "Playable Phase 18 Enchanting, Anvil, Grindstone, XP Orbs & Farming verified!".into(),
+        ],
         ..Default::default()
     });
 
     println!(
-        "Phase 16 Playable Survival Smoke OK | Chunks: {} (GreedyQuads: {}, MegaVboKB: {}) | StarterMobs: {} | Sounds+OggCatalog+Skins64x64+Capes: true | Fluids+Buckets+Obsidian: true | BlockStatePlacement+DoubleSlab+TopStairs: true | ContainerWindows+RecipeBook: true | MiningCracks+Durability+SneakPose: true | Effects+BedSleep+Armor+XP+3DArrow+Door: true | BreakParticles+ItemPickup: true | WeatherRain: true | PvP+Respawn: true | EntityParticleTris: {} | PlayableUiVerts: {}",
+        "Phase 18 Playable Survival Smoke OK | Chunks: {} (GreedyQuads: {}, MegaVboKB: {}) | StarterMobs: {} | Enchanting+Anvil+Grindstone+XpOrb+Farming: true | Sounds+OggCatalog+Skins64x64+Capes: true | Fluids+Buckets+Obsidian: true | BlockStatePlacement+DoubleSlab+TopStairs: true | ContainerWindows+RecipeBook: true | MiningCracks+Durability+SneakPose: true | Effects+BedSleep+Armor+XP+3DArrow+Door: true | BreakParticles+ItemPickup: true | WeatherRain: true | PvP+Respawn: true | EntityParticleTris: {} | PlayableUiVerts: {}",
         boot_a.raw_chunk_packets.len(),
         initial_quads,
         (mega.vertices.len() * std::mem::size_of::<ground_world::mesh::PackedVoxelVertex>()) / 1024,
@@ -2567,16 +3025,33 @@ async fn main() -> Result<()> {
         let initial_entities: Vec<RemoteEntityVisual> = bootstrap
             .initial_entities
             .iter()
-            .map(|e| RemoteEntityVisual {
-                entity_id: e.entity_id,
-                entity_type: e.entity_type.max(0) as u32,
-                feet_pos: Vec3::new(
-                    e.position[0] as f32,
-                    e.position[1] as f32,
-                    e.position[2] as f32,
-                ),
-                yaw_deg: e.yaw_deg,
-                sneaking: false,
+            .map(|e| {
+                let mut vis = RemoteEntityVisual {
+                    entity_id: e.entity_id,
+                    entity_type: e.entity_type.max(0) as u32,
+                    feet_pos: Vec3::new(
+                        e.position[0] as f32,
+                        e.position[1] as f32,
+                        e.position[2] as f32,
+                    ),
+                    yaw_deg: e.yaw_deg,
+                    sneaking: false,
+                    ..Default::default()
+                };
+                for &(meid, meta) in &bootstrap.initial_entity_metadata {
+                    if meid == e.entity_id {
+                        if let Some(b) = meta.is_baby {
+                            vis.is_baby = b;
+                        }
+                        if let Some(sh) = meta.sheared {
+                            vis.sheared = sh;
+                        }
+                        if let Some(xv) = meta.xp_value {
+                            vis.xp_value = xv;
+                        }
+                    }
+                }
+                vis
             })
             .collect();
 
@@ -3064,16 +3539,33 @@ async fn connect_and_enter_world(
     let initial_entities: Vec<RemoteEntityVisual> = bootstrap
         .initial_entities
         .iter()
-        .map(|e| RemoteEntityVisual {
-            entity_id: e.entity_id,
-            entity_type: e.entity_type.max(0) as u32,
-            feet_pos: Vec3::new(
-                e.position[0] as f32,
-                e.position[1] as f32,
-                e.position[2] as f32,
-            ),
-            yaw_deg: e.yaw_deg,
-            sneaking: false,
+        .map(|e| {
+            let mut vis = RemoteEntityVisual {
+                entity_id: e.entity_id,
+                entity_type: e.entity_type.max(0) as u32,
+                feet_pos: Vec3::new(
+                    e.position[0] as f32,
+                    e.position[1] as f32,
+                    e.position[2] as f32,
+                ),
+                yaw_deg: e.yaw_deg,
+                sneaking: false,
+                ..Default::default()
+            };
+            for &(meid, meta) in &bootstrap.initial_entity_metadata {
+                if meid == e.entity_id {
+                    if let Some(b) = meta.is_baby {
+                        vis.is_baby = b;
+                    }
+                    if let Some(sh) = meta.sheared {
+                        vis.sheared = sh;
+                    }
+                    if let Some(xv) = meta.xp_value {
+                        vis.xp_value = xv;
+                    }
+                }
+            }
+            vis
         })
         .collect();
 

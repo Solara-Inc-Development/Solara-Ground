@@ -12,11 +12,12 @@ use ground_effects::ClientEffects;
 use ground_particles::{Particle, ParticleWorld};
 use ground_progression::ProgressionState;
 use ground_ui::{
-    AppScreen, ClientOptions, ContainerMenuKind, HudModel, KeyAction, MenuHitAction, MenuState,
-    OptionsTab, QUICK_CRAFT_RECIPES, RecipeBookEntryUi, RecipeBookHitAction, ServerListEntry,
-    ServerPingState, SingleplayerWorldEntry, UiSlotDisplay, UiVertex, build_full_ui_vertices,
-    build_menu_ui_vertices, hit_test_container_slot, hit_test_menu, hit_test_pause_menu,
-    hit_test_recipe_book, is_inside_container_panel, is_inside_recipe_book_panel,
+    AppScreen, ClientOptions, ContainerExtraHit, ContainerMenuKind, HudModel, KeyAction,
+    MenuHitAction, MenuState, OptionsTab, QUICK_CRAFT_RECIPES, RecipeBookEntryUi,
+    RecipeBookHitAction, ServerListEntry, ServerPingState, SingleplayerWorldEntry, UiSlotDisplay,
+    UiVertex, build_full_ui_vertices, build_menu_ui_vertices, hit_test_container_extra,
+    hit_test_container_slot, hit_test_menu, hit_test_pause_menu, hit_test_recipe_book,
+    is_inside_container_panel, is_inside_recipe_book_panel,
 };
 use ground_world::assets::{BlockTextureAtlas, TILE_SIZE, procedural_block_color};
 use ground_world::generated_blocks;
@@ -53,6 +54,17 @@ pub const HUD_HOTBAR_BLOCKS: [u32; 9] = [
     generated_blocks::default_state::GLOWSTONE,
 ];
 
+/// Rich item payload synced from `ground-client` to `ground-render` (damage, enchantments, glint, custom name).
+#[derive(Debug, Clone, Default)]
+pub struct SceneItemStack {
+    pub item_id: u32,
+    pub count: u8,
+    pub damage: u16,
+    pub enchantments: Vec<(u8, u8)>,
+    pub glint: bool,
+    pub custom_name: Option<String>,
+}
+
 /// Non-blocking updates pushed from the background network & `rayon` worker to the render thread.
 #[derive(Debug)]
 pub enum RenderSceneUpdate {
@@ -73,9 +85,7 @@ pub enum RenderSceneUpdate {
     DayTime(i64),
     InventorySlot {
         slot: usize,
-        item_id: u32,
-        count: u8,
-        damage: u16,
+        item: SceneItemStack,
     },
     OpenScreen {
         container_id: i32,
@@ -85,14 +95,14 @@ pub enum RenderSceneUpdate {
     ContainerContent {
         container_id: i32,
         state_id: i32,
-        items: Vec<(u32, u8, u16)>,
-        carried: (u32, u8, u16),
+        items: Vec<SceneItemStack>,
+        carried: SceneItemStack,
     },
     ContainerSlot {
         container_id: i32,
         state_id: i32,
         slot: i16,
-        item: (u32, u8, u16),
+        item: SceneItemStack,
     },
     ContainerData {
         container_id: i32,
@@ -128,6 +138,8 @@ pub enum RenderSceneUpdate {
         pos: [i32; 3],
         state_id: u32,
     },
+    LoveHeartParticles(Vec3),
+    BoneMealParticles([i32; 3]),
     WeatherRain(bool),
     Experience {
         progress: f32,
@@ -237,6 +249,13 @@ pub enum ClientWindowAction {
         button_num: i8,
         mode: i32,
         carried: (u32, u8),
+    },
+    ContainerButtonClick {
+        container_id: i32,
+        button_id: i32,
+    },
+    RenameItem {
+        name: String,
     },
     ContainerClose(i32),
     PlaceRecipe {
@@ -428,14 +447,17 @@ const fn ui_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
-/// Snapshot of a visible remote player or Overworld mob rendered in the 3D world.
-#[derive(Debug, Clone, Copy)]
+/// Snapshot of a visible remote player, Overworld mob (with baby/sheared state), or XP orb rendered in 3D.
+#[derive(Debug, Clone, Copy, Default)]
 pub struct RemoteEntityVisual {
     pub entity_id: i32,
     pub entity_type: u32,
     pub feet_pos: Vec3,
     pub yaw_deg: f32,
     pub sneaking: bool,
+    pub is_baby: bool,
+    pub sheared: bool,
+    pub xp_value: i32,
 }
 
 pub type RemotePlayerVisual = RemoteEntityVisual;
@@ -695,6 +717,37 @@ pub fn build_scene_entities_particles_and_outline_mesh_with_cracks(
                     [246, 248, 252, 255],
                 );
             }
+            generated_entities::id::EXPERIENCE_ORB => {
+                // Glowing pulsing lime-yellow 3D Experience Orb scaled by xp_value
+                let size_factor = match e.xp_value {
+                    ..=2 => 0.11f32,
+                    3..=6 => 0.15,
+                    7..=16 => 0.19,
+                    _ => 0.24,
+                };
+                let spin = (e.entity_id as f32) * 0.9 + e.yaw_deg.to_radians();
+                let orb_pos = e.feet_pos + Vec3::new(0.0, size_factor + 0.10, 0.0);
+                // Bright yellow-white core
+                push_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    orb_pos,
+                    spin,
+                    Vec3::splat(-size_factor * 0.62),
+                    Vec3::splat(size_factor * 0.62),
+                    [236, 255, 118, 255],
+                );
+                // Luminous green translucent outer aura
+                push_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    orb_pos,
+                    -spin * 0.6,
+                    Vec3::splat(-size_factor),
+                    Vec3::splat(size_factor),
+                    [112, 248, 86, 175],
+                );
+            }
             generated_entities::id::ITEM => {
                 let spin = (e.entity_id as f32) * 0.75 + e.yaw_deg.to_radians();
                 let loot_pos = e.feet_pos + Vec3::new(0.0, 0.16, 0.0);
@@ -712,14 +765,16 @@ pub fn build_scene_entities_particles_and_outline_mesh_with_cracks(
                 let feathers = [248, 248, 250, 255];
                 let beak = [232, 168, 42, 255];
                 let wattle = [214, 48, 48, 255];
+                let bs = if e.is_baby { 0.50f32 } else { 1.0 };
+                let hs = if e.is_baby { 0.78f32 } else { 1.0 };
                 for &lx in &[-0.09, 0.05] {
                     push_oriented_box(
                         &mut verts,
                         &mut indices,
                         e.feet_pos,
                         yaw_rad,
-                        Vec3::new(lx, 0.0, -0.04),
-                        Vec3::new(lx + 0.04, 0.24, 0.04),
+                        Vec3::new(lx * bs, 0.0, -0.04 * bs),
+                        Vec3::new((lx + 0.04) * bs, 0.24 * bs, 0.04 * bs),
                         beak,
                     );
                 }
@@ -728,8 +783,18 @@ pub fn build_scene_entities_particles_and_outline_mesh_with_cracks(
                     &mut indices,
                     e.feet_pos,
                     yaw_rad,
-                    Vec3::new(-0.18, 0.24, -0.22),
-                    Vec3::new(0.18, 0.52, 0.22),
+                    Vec3::new(-0.18 * bs, 0.24 * bs, -0.22 * bs),
+                    Vec3::new(0.18 * bs, 0.52 * bs, 0.22 * bs),
+                    feathers,
+                );
+                let head_base_y = 0.44 * bs;
+                push_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    e.feet_pos,
+                    yaw_rad,
+                    Vec3::new(-0.12 * hs, head_base_y, 0.14 * bs),
+                    Vec3::new(0.12 * hs, head_base_y + 0.26 * hs, 0.14 * bs + 0.20 * hs),
                     feathers,
                 );
                 push_oriented_box(
@@ -737,17 +802,8 @@ pub fn build_scene_entities_particles_and_outline_mesh_with_cracks(
                     &mut indices,
                     e.feet_pos,
                     yaw_rad,
-                    Vec3::new(-0.12, 0.44, 0.14),
-                    Vec3::new(0.12, 0.70, 0.34),
-                    feathers,
-                );
-                push_oriented_box(
-                    &mut verts,
-                    &mut indices,
-                    e.feet_pos,
-                    yaw_rad,
-                    Vec3::new(-0.08, 0.52, 0.34),
-                    Vec3::new(0.08, 0.60, 0.44),
+                    Vec3::new(-0.08 * hs, head_base_y + 0.08 * hs, 0.14 * bs + 0.20 * hs),
+                    Vec3::new(0.08 * hs, head_base_y + 0.16 * hs, 0.14 * bs + 0.30 * hs),
                     beak,
                 );
                 push_oriented_box(
@@ -755,21 +811,32 @@ pub fn build_scene_entities_particles_and_outline_mesh_with_cracks(
                     &mut indices,
                     e.feet_pos,
                     yaw_rad,
-                    Vec3::new(-0.05, 0.44, 0.34),
-                    Vec3::new(0.05, 0.52, 0.40),
+                    Vec3::new(-0.05 * hs, head_base_y, 0.14 * bs + 0.20 * hs),
+                    Vec3::new(0.05 * hs, head_base_y + 0.08 * hs, 0.14 * bs + 0.26 * hs),
                     wattle,
                 );
             }
             generated_entities::id::PIG
             | generated_entities::id::COW
             | generated_entities::id::SHEEP => {
-                let (coat, head_c, leg_h) = match e.entity_type {
+                let (coat, head_c, leg_h, body_half_w) = match e.entity_type {
                     generated_entities::id::PIG => {
-                        ([242, 168, 178, 255], [246, 178, 186, 255], 0.35)
+                        ([242, 168, 178, 255], [246, 178, 186, 255], 0.35, 0.32)
                     }
-                    generated_entities::id::COW => ([92, 62, 42, 255], [120, 88, 66, 255], 0.50),
-                    _ => ([242, 242, 246, 255], [214, 192, 168, 255], 0.45),
+                    generated_entities::id::COW => {
+                        ([92, 62, 42, 255], [120, 88, 66, 255], 0.50, 0.32)
+                    }
+                    _ => {
+                        if e.sheared {
+                            ([220, 196, 172, 255], [214, 192, 168, 255], 0.45, 0.24)
+                        } else {
+                            ([242, 242, 246, 255], [214, 192, 168, 255], 0.45, 0.34)
+                        }
+                    }
                 };
+                let bs = if e.is_baby { 0.50f32 } else { 1.0 };
+                let hs = if e.is_baby { 0.78f32 } else { 1.0 };
+                let lh = leg_h * bs;
                 // 4 legs
                 for &(lx, lz) in &[(-0.22, -0.30), (0.10, -0.30), (-0.22, 0.22), (0.10, 0.22)] {
                     push_oriented_box(
@@ -777,8 +844,8 @@ pub fn build_scene_entities_particles_and_outline_mesh_with_cracks(
                         &mut indices,
                         e.feet_pos,
                         yaw_rad,
-                        Vec3::new(lx, 0.0, lz),
-                        Vec3::new(lx + 0.14, leg_h, lz + 0.14),
+                        Vec3::new(lx * bs, 0.0, lz * bs),
+                        Vec3::new((lx + 0.14) * bs, lh, (lz + 0.14) * bs),
                         head_c,
                     );
                 }
@@ -788,18 +855,18 @@ pub fn build_scene_entities_particles_and_outline_mesh_with_cracks(
                     &mut indices,
                     e.feet_pos,
                     yaw_rad,
-                    Vec3::new(-0.32, leg_h, -0.42),
-                    Vec3::new(0.32, leg_h + 0.48, 0.42),
+                    Vec3::new(-body_half_w * bs, lh, -0.42 * bs),
+                    Vec3::new(body_half_w * bs, lh + 0.48 * bs, 0.42 * bs),
                     coat,
                 );
-                // Head
+                // Head (proportionally larger on babies like Vanilla!)
                 push_oriented_box(
                     &mut verts,
                     &mut indices,
                     e.feet_pos,
                     yaw_rad,
-                    Vec3::new(-0.22, leg_h + 0.22, 0.36),
-                    Vec3::new(0.22, leg_h + 0.62, 0.72),
+                    Vec3::new(-0.22 * hs, lh + 0.22 * bs, 0.36 * bs),
+                    Vec3::new(0.22 * hs, lh + 0.22 * bs + 0.40 * hs, 0.36 * bs + 0.36 * hs),
                     head_c,
                 );
             }
@@ -1292,6 +1359,7 @@ pub fn ui_slot_for_item_damaged(item_id: u32, count: u8, damage: u16) -> UiSlotD
             label: "item",
             top_color: [180, 180, 190, 255],
             side_color: [140, 140, 150, 255],
+            ..Default::default()
         };
     };
     let short = def.key.strip_prefix("minecraft:").unwrap_or(def.key);
@@ -1308,14 +1376,29 @@ pub fn ui_slot_for_item_damaged(item_id: u32, count: u8, damage: u16) -> UiSlotD
             label: short,
             top_color: procedural_block_color(st, true),
             side_color: procedural_block_color(st, false),
+            ..Default::default()
         };
     }
     let (top_color, side_color) = if short.contains("diamond") {
         ([110, 246, 238, 255], [72, 198, 192, 255])
-    } else if short.contains("iron") {
+    } else if short == "lapis_lazuli" {
+        ([48, 92, 232, 255], [32, 62, 184, 255])
+    } else if short == "enchanted_book" || short == "book" {
+        ([146, 98, 56, 255], [116, 74, 42, 255])
+    } else if short.contains("iron") || short == "shears" {
         ([228, 232, 238, 255], [178, 184, 192, 255])
-    } else if short.contains("gold") {
+    } else if short.contains("gold") || short == "wheat" {
         ([250, 216, 86, 255], [212, 168, 48, 255])
+    } else if short == "carrot" {
+        ([244, 134, 42, 255], [212, 102, 28, 255])
+    } else if short == "potato" || short == "baked_potato" {
+        ([214, 168, 96, 255], [178, 134, 68, 255])
+    } else if short.contains("beetroot") {
+        ([188, 56, 72, 255], [148, 38, 54, 255])
+    } else if short.contains("seeds") {
+        ([116, 178, 62, 255], [88, 142, 44, 255])
+    } else if short == "bone_meal" {
+        ([242, 240, 232, 255], [212, 208, 196, 255])
     } else if short.contains("stone_") {
         ([156, 158, 164, 255], [116, 118, 124, 255])
     } else if short.contains("wooden_") || short == "stick" {
@@ -1335,7 +1418,24 @@ pub fn ui_slot_for_item_damaged(item_id: u32, count: u8, damage: u16) -> UiSlotD
         label: short,
         top_color,
         side_color,
+        enchanted: short == "enchanted_book",
+        ..Default::default()
     }
+}
+
+/// Resolves full `UiSlotDisplay` metadata including enchantments, glint flag & custom name!
+pub fn ui_slot_for_scene_item(item: &SceneItemStack) -> UiSlotDisplay {
+    let mut disp = ui_slot_for_item_damaged(item.item_id, item.count, item.damage);
+    if !item.enchantments.is_empty() {
+        disp.set_enchantments(&item.enchantments);
+    }
+    if item.glint {
+        disp.enchanted = true;
+    }
+    if let Some(name) = item.custom_name.as_deref() {
+        disp.set_custom_name(Some(name));
+    }
+    disp
 }
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -1402,6 +1502,13 @@ pub struct VoxelRenderer {
     voxel_pipeline: wgpu::RenderPipeline,
     translucent_pipeline: wgpu::RenderPipeline,
     entity_pipeline: wgpu::RenderPipeline,
+    glint_pipeline: wgpu::RenderPipeline,
+    glint_uniform_buf: wgpu::Buffer,
+    glint_bg: wgpu::BindGroup,
+    glint_vbo: Option<wgpu::Buffer>,
+    glint_ibo: Option<wgpu::Buffer>,
+    glint_index_count: u32,
+    glint_time_sec: f32,
     skin_pipeline: wgpu::RenderPipeline,
     skin_tex_bgl: wgpu::BindGroupLayout,
     skin_sampler: wgpu::Sampler,
@@ -1840,6 +1947,85 @@ impl VoxelRenderer {
             cache: None,
         });
 
+        let glint_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("enchanted-glint-wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("glint.wgsl").into()),
+        });
+        let glint_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("glint-uniform-bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let glint_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("glint-uniform-buf"),
+            contents: bytemuck::cast_slice(&[0.0f32; 4]),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let glint_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("glint-uniform-bg"),
+            layout: &glint_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: glint_uniform_buf.as_entire_binding(),
+            }],
+        });
+        let glint_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("glint-pipeline-layout"),
+            bind_group_layouts: &[&entity_camera_bgl, &glint_bgl],
+            push_constant_ranges: &[],
+        });
+        let glint_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("enchanted-glint-pipeline"),
+            layout: Some(&glint_layout),
+            vertex: wgpu::VertexState {
+                module: &glint_shader,
+                entry_point: Some("vs_glint"),
+                buffers: &[entity_vertex_layout()],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &glint_shader,
+                entry_point: Some("fs_glint"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: config.format,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::SrcAlpha,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent::OVER,
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                front_face: wgpu::FrontFace::Ccw,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::LessEqual,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
         let skin_tex_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("skin-tex-bgl"),
             entries: &[
@@ -2028,6 +2214,13 @@ impl VoxelRenderer {
             voxel_pipeline,
             translucent_pipeline,
             entity_pipeline,
+            glint_pipeline,
+            glint_uniform_buf,
+            glint_bg,
+            glint_vbo: None,
+            glint_ibo: None,
+            glint_index_count: 0,
+            glint_time_sec: 0.0,
             skin_pipeline,
             skin_tex_bgl,
             skin_sampler,
@@ -2268,6 +2461,16 @@ impl VoxelRenderer {
         self.rebuild_entity_and_outline_buffers();
     }
 
+    pub fn spawn_love_hearts(&mut self, pos: Vec3) {
+        self.particle_world.spawn_love_hearts(pos);
+        self.rebuild_entity_and_outline_buffers();
+    }
+
+    pub fn spawn_bonemeal_sparkles(&mut self, pos: [i32; 3]) {
+        self.particle_world.spawn_bonemeal_sparkles(pos);
+        self.rebuild_entity_and_outline_buffers();
+    }
+
     pub fn set_weather_rain(&mut self, raining: bool) {
         self.particle_world.set_raining(raining);
     }
@@ -2311,6 +2514,21 @@ impl VoxelRenderer {
     }
 
     pub fn step_particles(&mut self, dt: f32, camera_pos: Vec3) {
+        self.glint_time_sec = (self.glint_time_sec + dt) % 10_000.0;
+        self.queue.write_buffer(
+            &self.glint_uniform_buf,
+            0,
+            bytemuck::cast_slice(&[self.glint_time_sec, 0.0f32, 0.0, 0.0]),
+        );
+        self.hud_model.container.glint_time = self.glint_time_sec;
+        let any_enchanted_visible = self.hud_model.inventory_slots[..9]
+            .iter()
+            .any(|s| s.enchanted)
+            || (self.hud_model.container.open
+                && self.hud_model.container.slots.iter().any(|s| s.enchanted));
+        if any_enchanted_visible {
+            self.rebuild_hud();
+        }
         self.anim_tick_accum += dt;
         while self.anim_tick_accum >= 0.05 {
             self.anim_tick_accum -= 0.05;
@@ -2447,6 +2665,44 @@ impl VoxelRenderer {
                     usage: wgpu::BufferUsages::INDEX,
                 }),
         );
+
+        // Build 3D enchanted glint overlay shells for enchanted dropped items / XP aura
+        let mut gverts = Vec::new();
+        let mut gindices = Vec::new();
+        for e in &non_player_entities {
+            if e.entity_type == generated_entities::id::EXPERIENCE_ORB {
+                let r = 0.22f32;
+                push_oriented_box(
+                    &mut gverts,
+                    &mut gindices,
+                    e.feet_pos + Vec3::new(0.0, r + 0.08, 0.0),
+                    (e.entity_id as f32) * 0.5,
+                    Vec3::splat(-r),
+                    Vec3::splat(r),
+                    [200, 128, 255, 160],
+                );
+            }
+        }
+        self.glint_index_count = gindices.len() as u32;
+        if gindices.is_empty() {
+            self.glint_vbo = None;
+            self.glint_ibo = None;
+        } else {
+            self.glint_vbo = Some(self.device.create_buffer_init(
+                &wgpu::util::BufferInitDescriptor {
+                    label: Some("enchanted-glint-vbo"),
+                    contents: bytemuck::cast_slice(&gverts),
+                    usage: wgpu::BufferUsages::VERTEX,
+                },
+            ));
+            self.glint_ibo = Some(self.device.create_buffer_init(
+                &wgpu::util::BufferInitDescriptor {
+                    label: Some("enchanted-glint-ibo"),
+                    contents: bytemuck::cast_slice(&gindices),
+                    usage: wgpu::BufferUsages::INDEX,
+                },
+            ));
+        }
     }
 
     pub fn upload_sections(&mut self, world_sections: &[WorldSectionMesh]) {
@@ -2736,6 +2992,17 @@ impl VoxelRenderer {
                 rpass.set_vertex_buffer(0, vbo.slice(..));
                 rpass.set_index_buffer(ibo.slice(..), wgpu::IndexFormat::Uint32);
                 rpass.draw_indexed(0..self.entity_index_count, 0, 0..1);
+            }
+
+            if self.glint_index_count > 0
+                && let (Some(gvbo), Some(gibo)) = (&self.glint_vbo, &self.glint_ibo)
+            {
+                rpass.set_pipeline(&self.glint_pipeline);
+                rpass.set_bind_group(0, &self.entity_camera_bg, &[]);
+                rpass.set_bind_group(1, &self.glint_bg, &[]);
+                rpass.set_vertex_buffer(0, gvbo.slice(..));
+                rpass.set_index_buffer(gibo.slice(..), wgpu::IndexFormat::Uint32);
+                rpass.draw_indexed(0..self.glint_index_count, 0, 0..1);
             }
 
             if !self.skin_draws.is_empty() {
@@ -3766,6 +4033,33 @@ impl ApplicationHandler for VoxelApp {
                     }
                     if state == ElementState::Pressed {
                         self.recipe_book_search_focused = false;
+                        if let Some(extra_hit) =
+                            hit_test_container_extra(sw, sh, &r.hud_model.container, cursor)
+                        {
+                            match extra_hit {
+                                ContainerExtraHit::EnchantButton(btn_idx) => {
+                                    r.hud_mut().container.anvil_rename_focused = false;
+                                    if let Some(b) = &self.bridge {
+                                        let _ = b.action_tx.send(
+                                            ClientWindowAction::ContainerButtonClick {
+                                                container_id: cid,
+                                                button_id: btn_idx as i32,
+                                            },
+                                        );
+                                    }
+                                    r.rebuild_hud();
+                                    return;
+                                }
+                                ContainerExtraHit::AnvilRenameBox => {
+                                    r.hud_mut().container.anvil_rename_focused = true;
+                                    r.rebuild_hud();
+                                    return;
+                                }
+                            }
+                        } else if r.hud_model.container.anvil_rename_focused {
+                            r.hud_mut().container.anvil_rename_focused = false;
+                            r.rebuild_hud();
+                        }
                     }
                     let inside_rb =
                         is_inside_recipe_book_panel(sw, sh, &r.hud_model.container, cursor);
@@ -4154,6 +4448,58 @@ impl ApplicationHandler for VoxelApp {
                 }
 
                 if state == ElementState::Pressed {
+                    if self.renderer.as_ref().is_some_and(|r| {
+                        r.hud_model.container.open && r.hud_model.container.anvil_rename_focused
+                    }) {
+                        match code {
+                            KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter => {
+                                if let Some(r) = &mut self.renderer {
+                                    r.hud_mut().container.anvil_rename_focused = false;
+                                    r.rebuild_hud();
+                                }
+                                return;
+                            }
+                            KeyCode::Backspace => {
+                                if let Some(r) = &mut self.renderer {
+                                    r.hud_mut().container.anvil_rename_text.pop();
+                                    let name = r.hud_model.container.anvil_rename_text.clone();
+                                    r.rebuild_hud();
+                                    if let Some(b) = &self.bridge {
+                                        let _ = b
+                                            .action_tx
+                                            .send(ClientWindowAction::RenameItem { name });
+                                    }
+                                }
+                                return;
+                            }
+                            _ => {
+                                if let Some(txt) = text.as_deref() {
+                                    let chars: String = txt
+                                        .chars()
+                                        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+                                        .collect();
+                                    if !chars.is_empty()
+                                        && let Some(r) = &mut self.renderer
+                                    {
+                                        let q = &mut r.hud_mut().container.anvil_rename_text;
+                                        for ch in chars.chars() {
+                                            if q.len() < 50 {
+                                                q.push(ch);
+                                            }
+                                        }
+                                        let name = q.clone();
+                                        r.rebuild_hud();
+                                        if let Some(b) = &self.bridge {
+                                            let _ = b
+                                                .action_tx
+                                                .send(ClientWindowAction::RenameItem { name });
+                                        }
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if self.recipe_book_search_focused
                         && self
                             .renderer
@@ -4481,19 +4827,14 @@ impl ApplicationHandler for VoxelApp {
                                     hud_dirty = true;
                                 }
                             }
-                            RenderSceneUpdate::InventorySlot {
-                                slot,
-                                item_id,
-                                count,
-                                damage,
-                            } => {
+                            RenderSceneUpdate::InventorySlot { slot, item } => {
                                 if let Some(r) = &mut self.renderer {
                                     if slot < r.hud_mut().inventory_slots.len() {
                                         r.hud_mut().inventory_slots[slot] =
-                                            ui_slot_for_item_damaged(item_id, count, damage);
+                                            ui_slot_for_scene_item(&item);
                                         hud_dirty = true;
                                     } else if (36..40).contains(&slot) {
-                                        r.update_armor_slot(slot - 36, item_id, count);
+                                        r.update_armor_slot(slot - 36, item.item_id, item.count);
                                         hud_dirty = true;
                                     }
                                 }
@@ -4519,6 +4860,12 @@ impl ApplicationHandler for VoxelApp {
                                     c.slots = vec![UiSlotDisplay::default(); menu.total_slots()];
                                     c.carried = UiSlotDisplay::default();
                                     c.furnace_data = [0, 0, 0, 60];
+                                    c.enchant_costs = [0; 3];
+                                    c.enchant_clue_ids = [-1; 3];
+                                    c.enchant_clue_lvls = [-1; 3];
+                                    c.anvil_cost = 0;
+                                    c.anvil_rename_text.clear();
+                                    c.anvil_rename_focused = false;
                                     c.hovered_slot = None;
                                     unlock_cursor = true;
                                     hud_dirty = true;
@@ -4534,15 +4881,9 @@ impl ApplicationHandler for VoxelApp {
                                     let c = &mut r.hud_mut().container;
                                     if c.open && c.container_id == container_id {
                                         c.state_id = state_id;
-                                        c.slots = items
-                                            .into_iter()
-                                            .map(|(iid, cnt, dmg)| {
-                                                ui_slot_for_item_damaged(iid, cnt, dmg)
-                                            })
-                                            .collect();
-                                        c.carried = ui_slot_for_item_damaged(
-                                            carried.0, carried.1, carried.2,
-                                        );
+                                        c.slots =
+                                            items.iter().map(ui_slot_for_scene_item).collect();
+                                        c.carried = ui_slot_for_scene_item(&carried);
                                         hud_dirty = true;
                                     }
                                 }
@@ -4557,7 +4898,7 @@ impl ApplicationHandler for VoxelApp {
                                     let c = &mut r.hud_mut().container;
                                     if c.open && c.container_id == container_id {
                                         c.state_id = state_id;
-                                        let disp = ui_slot_for_item_damaged(item.0, item.1, item.2);
+                                        let disp = ui_slot_for_scene_item(&item);
                                         if slot == -1 {
                                             c.carried = disp;
                                         } else if let Some(dst) = c.slots.get_mut(slot as usize) {
@@ -4574,12 +4915,36 @@ impl ApplicationHandler for VoxelApp {
                             } => {
                                 if let Some(r) = &mut self.renderer {
                                     let c = &mut r.hud_mut().container;
-                                    if c.open
-                                        && c.container_id == container_id
-                                        && (0..4).contains(&id)
-                                    {
-                                        c.furnace_data[id as usize] = value;
-                                        hud_dirty = true;
+                                    if c.open && c.container_id == container_id {
+                                        match c.menu {
+                                            ContainerMenuKind::Enchantment => {
+                                                match id {
+                                                    0..=2 => c.enchant_costs[id as usize] = value,
+                                                    4..=6 => {
+                                                        c.enchant_clue_ids[(id - 4) as usize] =
+                                                            value
+                                                    }
+                                                    7..=9 => {
+                                                        c.enchant_clue_lvls[(id - 7) as usize] =
+                                                            value
+                                                    }
+                                                    _ => {}
+                                                }
+                                                hud_dirty = true;
+                                            }
+                                            ContainerMenuKind::Anvil => {
+                                                if id == 0 {
+                                                    c.anvil_cost = value;
+                                                    hud_dirty = true;
+                                                }
+                                            }
+                                            _ => {
+                                                if (0..4).contains(&id) {
+                                                    c.furnace_data[id as usize] = value;
+                                                    hud_dirty = true;
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -4698,6 +5063,16 @@ impl ApplicationHandler for VoxelApp {
                             RenderSceneUpdate::BlockBreakParticles { pos, state_id } => {
                                 if let Some(r) = &mut self.renderer {
                                     r.spawn_block_break_particles(pos, state_id);
+                                }
+                            }
+                            RenderSceneUpdate::LoveHeartParticles(pos) => {
+                                if let Some(r) = &mut self.renderer {
+                                    r.spawn_love_hearts(pos);
+                                }
+                            }
+                            RenderSceneUpdate::BoneMealParticles(pos) => {
+                                if let Some(r) = &mut self.renderer {
+                                    r.spawn_bonemeal_sparkles(pos);
                                 }
                             }
                             RenderSceneUpdate::WeatherRain(raining) => {
@@ -5105,6 +5480,7 @@ impl ApplicationHandler for VoxelApp {
                             feet_pos: feet,
                             yaw_deg: 90.0 - self.camera.yaw_rad.to_degrees(),
                             sneaking: is_sneaking,
+                            ..Default::default()
                         }));
                         render_cam.position = self.camera.position - self.camera.forward() * 3.8
                             + Vec3::new(0.0, 0.35, 0.0);
@@ -5211,6 +5587,7 @@ mod tests {
                     feet_pos: Vec3::ZERO,
                     yaw_deg: 0.0,
                     sneaking: false,
+                    ..Default::default()
                 },
                 RemoteEntityVisual {
                     entity_id: 2,
@@ -5218,6 +5595,7 @@ mod tests {
                     feet_pos: Vec3::new(2.0, 0.0, 0.0),
                     yaw_deg: 90.0,
                     sneaking: false,
+                    ..Default::default()
                 },
                 RemoteEntityVisual {
                     entity_id: 3,
@@ -5225,6 +5603,7 @@ mod tests {
                     feet_pos: Vec3::new(4.0, 0.0, 0.0),
                     yaw_deg: 180.0,
                     sneaking: false,
+                    ..Default::default()
                 },
                 RemoteEntityVisual {
                     entity_id: 4,
@@ -5232,6 +5611,7 @@ mod tests {
                     feet_pos: Vec3::new(6.0, 0.0, 0.0),
                     yaw_deg: 270.0,
                     sneaking: false,
+                    ..Default::default()
                 },
             ],
             Some([4, -59, 4]),
@@ -5247,6 +5627,7 @@ mod tests {
                 feet_pos: Vec3::ZERO,
                 yaw_deg: 0.0,
                 sneaking: true,
+                ..Default::default()
             }),
             &[],
             None,
@@ -5266,5 +5647,46 @@ mod tests {
             }],
         );
         assert!(crack9.len() > crack0.len() * 2);
+
+        // Phase 18: Baby mob scaling (< adult height), sheared sheep & 3D XP orbs
+        let (adult_v, _) = build_entities_and_outline_mesh(
+            &[RemoteEntityVisual {
+                entity_id: 10,
+                entity_type: generated_entities::id::SHEEP,
+                feet_pos: Vec3::ZERO,
+                ..Default::default()
+            }],
+            None,
+        );
+        let (baby_v, _) = build_entities_and_outline_mesh(
+            &[RemoteEntityVisual {
+                entity_id: 11,
+                entity_type: generated_entities::id::SHEEP,
+                feet_pos: Vec3::ZERO,
+                is_baby: true,
+                sheared: true,
+                ..Default::default()
+            }],
+            None,
+        );
+        let adult_max_y = adult_v.iter().map(|v| v.pos[1]).fold(0.0f32, f32::max);
+        let baby_max_y = baby_v.iter().map(|v| v.pos[1]).fold(0.0f32, f32::max);
+        assert!(
+            baby_max_y < adult_max_y * 0.85,
+            "baby sheep must be smaller than adult"
+        );
+
+        let (orb_v, orb_i) = build_entities_and_outline_mesh(
+            &[RemoteEntityVisual {
+                entity_id: 12,
+                entity_type: generated_entities::id::EXPERIENCE_ORB,
+                feet_pos: Vec3::new(1.0, 64.0, 1.0),
+                xp_value: 10,
+                ..Default::default()
+            }],
+            None,
+        );
+        assert_eq!(orb_v.len(), 48); // inner core cube + outer halo cube
+        assert_eq!(orb_i.len(), 72);
     }
 }

@@ -99,6 +99,7 @@ fn cross_crate_client_data_ui_audio_particles_and_greedy_mesher_integration() {
         label: "iron_pickaxe",
         top_color: [228, 232, 238, 255],
         side_color: [178, 184, 192, 255],
+        ..Default::default()
     };
     let ui = build_full_ui_vertices(&hud);
     assert!(ui.len() > 1000);

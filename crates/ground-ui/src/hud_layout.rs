@@ -14,6 +14,51 @@ pub static QUICK_CRAFT_RECIPES: &[(&str, &str)] = &[
     ("cooked_beef", "[9] COOKED BEEF     (1 BEEF + 1 COAL)"),
 ];
 
+pub const MAX_UI_ENCHANTMENTS: usize = 6;
+pub const MAX_UI_CUSTOM_NAME: usize = 32;
+
+/// Formats a MC `26.3` `minecraft:enchantment` registry ID + level into uppercase HUD text (e.g. `EFFICIENCY IV`).
+pub fn format_enchantment_line(ench_id: u8, level: u8) -> String {
+    let name = match ench_id {
+        0 => "AQUA AFFINITY",
+        1 => "BANE OF ARTHROPODS",
+        2 => "CURSE OF BINDING",
+        3 => "BLAST PROTECTION",
+        8 => "EFFICIENCY",
+        9 => "FEATHER FALLING",
+        10 => "FIRE ASPECT",
+        11 => "FIRE PROTECTION",
+        12 => "FLAME",
+        13 => "FORTUNE",
+        14 => "FROST WALKER",
+        16 => "INFINITY",
+        17 => "KNOCKBACK",
+        18 => "LOOTING",
+        23 => "MENDING",
+        26 => "POWER",
+        27 => "PROJECTILE PROT",
+        28 => "PROTECTION",
+        29 => "PUNCH",
+        33 => "SHARPNESS",
+        34 => "SILK TOUCH",
+        35 => "SMITE",
+        39 => "THORNS",
+        40 => "UNBREAKING",
+        41 => "CURSE OF VANISHING",
+        _ => "ENCHANTMENT",
+    };
+    let roman = match level {
+        0 | 1 if matches!(ench_id, 0 | 2 | 12 | 16 | 23 | 34 | 41) => "",
+        1 => " I",
+        2 => " II",
+        3 => " III",
+        4 => " IV",
+        5 => " V",
+        n => return format!("{name} {n}"),
+    };
+    format!("{name}{roman}")
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UiSlotDisplay {
     pub item_id: u32,
@@ -23,6 +68,54 @@ pub struct UiSlotDisplay {
     pub label: &'static str,
     pub top_color: [u8; 4],
     pub side_color: [u8; 4],
+    pub enchanted: bool,
+    pub ench_count: u8,
+    pub enchants: [(u8, u8); MAX_UI_ENCHANTMENTS],
+    pub custom_name_len: u8,
+    pub custom_name: [u8; MAX_UI_CUSTOM_NAME],
+}
+
+impl UiSlotDisplay {
+    pub fn set_enchantments(&mut self, list: &[(u8, u8)]) {
+        self.enchants = [(0, 0); MAX_UI_ENCHANTMENTS];
+        let n = list.len().min(MAX_UI_ENCHANTMENTS);
+        self.enchants[..n].copy_from_slice(&list[..n]);
+        self.ench_count = n as u8;
+        if n > 0 {
+            self.enchanted = true;
+        }
+    }
+
+    pub fn enchantments_slice(&self) -> &[(u8, u8)] {
+        &self.enchants[..usize::from(self.ench_count).min(MAX_UI_ENCHANTMENTS)]
+    }
+
+    pub fn set_custom_name(&mut self, name: Option<&str>) {
+        self.custom_name = [0; MAX_UI_CUSTOM_NAME];
+        self.custom_name_len = 0;
+        if let Some(n) = name {
+            let mut len = 0usize;
+            for ch in n.chars() {
+                let mut buf = [0u8; 4];
+                let s = ch.encode_utf8(&mut buf);
+                if len + s.len() > MAX_UI_CUSTOM_NAME {
+                    break;
+                }
+                self.custom_name[len..len + s.len()].copy_from_slice(s.as_bytes());
+                len += s.len();
+            }
+            self.custom_name_len = len as u8;
+        }
+    }
+
+    pub fn custom_name_str(&self) -> Option<&str> {
+        let n = usize::from(self.custom_name_len).min(MAX_UI_CUSTOM_NAME);
+        if n == 0 {
+            None
+        } else {
+            std::str::from_utf8(&self.custom_name[..n]).ok()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -35,6 +128,9 @@ pub enum ContainerMenuKind {
     Furnace,
     Smoker,
     BlastFurnace,
+    Enchantment,
+    Anvil,
+    Grindstone,
 }
 
 impl ContainerMenuKind {
@@ -42,9 +138,12 @@ impl ContainerMenuKind {
         match id {
             2 => Some(Self::Chest),
             5 => Some(Self::DoubleChest),
+            8 => Some(Self::Anvil),
             10 => Some(Self::BlastFurnace),
             12 => Some(Self::Crafting),
+            13 => Some(Self::Enchantment),
             14 => Some(Self::Furnace),
+            15 => Some(Self::Grindstone),
             22 => Some(Self::Smoker),
             _ => None,
         }
@@ -55,9 +154,18 @@ impl ContainerMenuKind {
             Self::Player | Self::Crafting => 46,
             Self::Chest => 63,
             Self::DoubleChest => 90,
-            Self::Furnace | Self::Smoker | Self::BlastFurnace => 39,
+            Self::Enchantment => 38,
+            Self::Anvil | Self::Grindstone | Self::Furnace | Self::Smoker | Self::BlastFurnace => {
+                39
+            }
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContainerExtraHit {
+    EnchantButton(usize),
+    AnvilRenameBox,
 }
 
 #[derive(Debug, Clone)]
@@ -186,6 +294,13 @@ pub struct ContainerWindowModel {
     pub slots: Vec<UiSlotDisplay>,
     pub carried: UiSlotDisplay,
     pub furnace_data: [i16; 4], // [burn_left, burn_max, cook_prog, cook_total]
+    pub enchant_costs: [i16; 3], // CONTAINER_SET_DATA 0..=2
+    pub enchant_clue_ids: [i16; 3], // CONTAINER_SET_DATA 4..=6
+    pub enchant_clue_lvls: [i16; 3], // CONTAINER_SET_DATA 7..=9
+    pub anvil_cost: i16,        // CONTAINER_SET_DATA 0
+    pub anvil_rename_text: String,
+    pub anvil_rename_focused: bool,
+    pub glint_time: f32,
     pub cursor_px: [f32; 2],
     pub hovered_slot: Option<usize>,
     pub recipe_book: RecipeBookModel,
@@ -268,6 +383,26 @@ pub fn container_slot_rects(sw: f32, sh: f32, menu: ContainerMenuKind) -> Vec<(u
             ));
             cy + 3.0 * (cell + gap) + 12.0
         }
+        ContainerMenuKind::Enchantment => {
+            let cy = py + 76.0;
+            out.push((0, [gx + 10.0, cy, cell, cell])); // item to enchant
+            out.push((1, [gx + 54.0, cy, cell, cell])); // lapis lazuli
+            py + 168.0
+        }
+        ContainerMenuKind::Anvil => {
+            let cy = py + 88.0;
+            out.push((0, [gx + 26.0, cy, cell, cell])); // left input
+            out.push((1, [gx + 124.0, cy, cell, cell])); // right input
+            out.push((2, [gx + 250.0, cy, cell, cell])); // output
+            py + 168.0
+        }
+        ContainerMenuKind::Grindstone => {
+            let cy = py + 42.0;
+            out.push((0, [gx + 76.0, cy, cell, cell])); // top input
+            out.push((1, [gx + 76.0, cy + 46.0, cell, cell])); // bottom input
+            out.push((2, [gx + 224.0, cy + 23.0, cell, cell])); // output
+            py + 168.0
+        }
         ContainerMenuKind::Furnace
         | ContainerMenuKind::Smoker
         | ContainerMenuKind::BlastFurnace => {
@@ -323,7 +458,10 @@ pub fn container_slot_rects(sw: f32, sh: f32, menu: ContainerMenuKind) -> Vec<(u
         ContainerMenuKind::Crafting => 10,
         ContainerMenuKind::Chest => 27,
         ContainerMenuKind::DoubleChest => 54,
-        ContainerMenuKind::Furnace
+        ContainerMenuKind::Enchantment => 2,
+        ContainerMenuKind::Anvil
+        | ContainerMenuKind::Grindstone
+        | ContainerMenuKind::Furnace
         | ContainerMenuKind::Smoker
         | ContainerMenuKind::BlastFurnace => 3,
     };
@@ -372,6 +510,50 @@ pub fn is_inside_container_panel(
 ) -> bool {
     let [px, py, pw, ph] = container_panel_bounds(sw, sh, menu);
     cursor[0] >= px && cursor[0] <= px + pw && cursor[1] >= py && cursor[1] <= py + ph
+}
+
+pub fn enchant_offer_rects(sw: f32, sh: f32) -> [[f32; 4]; 3] {
+    let [px, py, _pw, _ph] = container_panel_bounds(sw, sh, ContainerMenuKind::Enchantment);
+    let ox = px + 132.0;
+    let ow = 250.0;
+    let oh = 36.0;
+    [
+        [ox, py + 38.0, ow, oh],
+        [ox, py + 78.0, ow, oh],
+        [ox, py + 118.0, ow, oh],
+    ]
+}
+
+pub fn anvil_rename_box_rect(sw: f32, sh: f32) -> [f32; 4] {
+    let [px, py, pw, _ph] = container_panel_bounds(sw, sh, ContainerMenuKind::Anvil);
+    [px + 84.0, py + 40.0, pw - 108.0, 28.0]
+}
+
+/// Hit-tests interactive Enchanting offer buttons (`0..=2`) and Anvil rename input box.
+pub fn hit_test_container_extra(
+    sw: f32,
+    sh: f32,
+    container: &ContainerWindowModel,
+    cursor: [f32; 2],
+) -> Option<ContainerExtraHit> {
+    match container.menu {
+        ContainerMenuKind::Enchantment => {
+            for (idx, rect) in enchant_offer_rects(sw, sh).into_iter().enumerate() {
+                if point_in_rect(cursor, rect) {
+                    return Some(ContainerExtraHit::EnchantButton(idx));
+                }
+            }
+            None
+        }
+        ContainerMenuKind::Anvil => {
+            if point_in_rect(cursor, anvil_rename_box_rect(sw, sh)) {
+                Some(ContainerExtraHit::AnvilRenameBox)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
 }
 
 pub fn recipe_book_toggle_rect(sw: f32, sh: f32, menu: ContainerMenuKind) -> [f32; 4] {
@@ -1184,16 +1366,22 @@ pub fn build_full_ui_vertices(m: &HudModel) -> Vec<UiVertex> {
     }
 
     let sel = m.selected_slot.min(8);
-    let held_label = m.inventory_slots[sel].label;
+    let held_disp = m.inventory_slots[sel];
+    let held_label = held_disp.custom_name_str().unwrap_or(held_disp.label);
     if !held_label.is_empty() {
         let label_w = (held_label.len() as f32) * 9.6;
+        let label_col = if held_disp.enchanted {
+            [175, 224, 255, 255]
+        } else {
+            [248, 244, 186, 245]
+        };
         push_text_px(
             &mut out,
             (sw, sh),
             (cx - label_w * 0.5, hearts_y - 18.0),
             1.6,
             held_label,
-            [248, 244, 186, 245],
+            label_col,
         );
     }
 
@@ -1256,6 +1444,14 @@ pub fn build_full_ui_vertices(m: &HudModel) -> Vec<UiVertex> {
                 [sx + 8.0, sy + 18.0, slot_px - 16.0, slot_px - 26.0],
                 shaded_side,
             );
+            if slot_disp.enchanted {
+                push_slot_enchant_glint(
+                    &mut out,
+                    (sw, sh),
+                    [sx + 6.0, sy + 6.0, slot_px - 12.0, slot_px - 12.0],
+                    m.container.glint_time + (i as f32) * 0.35,
+                );
+            }
             if slot_disp.count > 1 {
                 let cnt_txt = slot_disp.count.to_string();
                 let tx = sx + slot_px - (cnt_txt.len() as f32) * 9.0 - 3.0;
@@ -1514,6 +1710,209 @@ pub fn build_full_ui_vertices(m: &HudModel) -> Vec<UiVertex> {
             [110, 235, 165, 255],
         );
 
+        // Enchanting Table interactive 3-offer cards (`CONTAINER_SET_DATA 0..=9`)
+        if m.container.menu == ContainerMenuKind::Enchantment {
+            let lapis_count = m.container.slots.get(1).map(|s| s.count).unwrap_or(0);
+            push_text_px(
+                &mut out,
+                (sw, sh),
+                (px + 34.0, py + 118.0),
+                1.2,
+                "ITEM   LAPIS",
+                [148, 178, 232, 235],
+            );
+            let offer_rects = enchant_offer_rects(sw, sh);
+            for (idx, rect) in offer_rects.into_iter().enumerate() {
+                let cost = m.container.enchant_costs[idx];
+                let clue_id = m.container.enchant_clue_ids[idx];
+                let clue_lvl = m.container.enchant_clue_lvls[idx];
+                let req_lapis = (idx as u8) + 1;
+                let affordable =
+                    cost > 0 && m.xp_level >= i32::from(cost) && lapis_count >= req_lapis;
+                let hovered = point_in_rect(m.container.cursor_px, rect);
+                let bg = if cost <= 0 {
+                    [30, 32, 42, 225]
+                } else if affordable {
+                    if hovered {
+                        [76, 62, 118, 248]
+                    } else {
+                        [56, 44, 88, 244]
+                    }
+                } else {
+                    [44, 34, 48, 232]
+                };
+                push_rect_px(&mut out, sw, sh, rect, bg);
+                if cost > 0 {
+                    let clue_txt = if clue_id >= 0 && clue_lvl > 0 {
+                        format!(
+                            "{}...",
+                            format_enchantment_line(clue_id as u8, clue_lvl as u8)
+                        )
+                    } else {
+                        format!("TIER {} ENCHANT", idx + 1)
+                    };
+                    push_text_px(
+                        &mut out,
+                        (sw, sh),
+                        (rect[0] + 10.0, rect[1] + 6.0),
+                        1.3,
+                        &clue_txt,
+                        if affordable {
+                            [228, 206, 255, 255]
+                        } else {
+                            [150, 128, 165, 220]
+                        },
+                    );
+                    push_text_px(
+                        &mut out,
+                        (sw, sh),
+                        (rect[0] + 10.0, rect[1] + 21.0),
+                        1.15,
+                        &format!("{req_lapis} LAPIS"),
+                        [116, 166, 255, 235],
+                    );
+                    let cost_s = format!("LVL {cost}");
+                    push_text_px(
+                        &mut out,
+                        (sw, sh),
+                        (
+                            rect[0] + rect[2] - (cost_s.len() as f32) * 8.5 - 8.0,
+                            rect[1] + 11.0,
+                        ),
+                        1.45,
+                        &cost_s,
+                        if affordable {
+                            [126, 248, 104, 255]
+                        } else {
+                            [226, 94, 94, 240]
+                        },
+                    );
+                } else {
+                    push_text_px(
+                        &mut out,
+                        (sw, sh),
+                        (rect[0] + 10.0, rect[1] + 12.0),
+                        1.25,
+                        "PLACE ITEM & LAPIS",
+                        [110, 118, 138, 200],
+                    );
+                }
+            }
+        }
+
+        // Anvil editable rename text box + XP cost banner
+        if m.container.menu == ContainerMenuKind::Anvil {
+            let rbox = anvil_rename_box_rect(sw, sh);
+            let border = if m.container.anvil_rename_focused {
+                [120, 235, 170, 255]
+            } else {
+                [82, 92, 114, 240]
+            };
+            push_rect_px(
+                &mut out,
+                sw,
+                sh,
+                [rbox[0] - 2.0, rbox[1] - 2.0, rbox[2] + 4.0, rbox[3] + 4.0],
+                border,
+            );
+            push_rect_px(&mut out, sw, sh, rbox, [14, 16, 22, 248]);
+            let shown = if m.container.anvil_rename_text.is_empty() {
+                if m.container.anvil_rename_focused {
+                    "_".to_owned()
+                } else {
+                    "CLICK TO RENAME ITEM...".to_owned()
+                }
+            } else if m.container.anvil_rename_focused {
+                format!("{}_", m.container.anvil_rename_text)
+            } else {
+                m.container.anvil_rename_text.clone()
+            };
+            let clipped: String = shown.chars().take(28).collect();
+            push_text_px(
+                &mut out,
+                (sw, sh),
+                (rbox[0] + 8.0, rbox[1] + 8.0),
+                1.45,
+                &clipped,
+                if m.container.anvil_rename_text.is_empty() && !m.container.anvil_rename_focused {
+                    [130, 140, 165, 220]
+                } else {
+                    [246, 250, 255, 255]
+                },
+            );
+            push_text_px(
+                &mut out,
+                (sw, sh),
+                (px + 102.0, py + 98.0),
+                2.0,
+                "+",
+                [200, 210, 230, 240],
+            );
+            push_text_px(
+                &mut out,
+                (sw, sh),
+                (px + 206.0, py + 98.0),
+                2.0,
+                "->",
+                [200, 210, 230, 240],
+            );
+            if m.container.anvil_cost > 0 {
+                let too_exp = m.container.anvil_cost >= 40;
+                let affordable = !too_exp && m.xp_level >= i32::from(m.container.anvil_cost);
+                let banner = if too_exp {
+                    "TOO EXPENSIVE!".to_owned()
+                } else {
+                    format!("ENCHANTMENT COST: {}", m.container.anvil_cost)
+                };
+                push_text_px(
+                    &mut out,
+                    (sw, sh),
+                    (px + 112.0, py + 140.0),
+                    1.45,
+                    &banner,
+                    if affordable {
+                        [126, 248, 104, 255]
+                    } else {
+                        [244, 96, 96, 255]
+                    },
+                );
+            }
+        }
+
+        // Grindstone wheel emblem + output arrow
+        if m.container.menu == ContainerMenuKind::Grindstone {
+            push_rect_px(
+                &mut out,
+                sw,
+                sh,
+                [px + 158.0, py + 58.0, 44.0, 44.0],
+                [112, 116, 124, 240],
+            );
+            push_rect_px(
+                &mut out,
+                sw,
+                sh,
+                [px + 170.0, py + 70.0, 20.0, 20.0],
+                [66, 70, 80, 245],
+            );
+            push_text_px(
+                &mut out,
+                (sw, sh),
+                (px + 208.0, py + 74.0),
+                1.9,
+                "->",
+                [205, 214, 235, 245],
+            );
+            push_text_px(
+                &mut out,
+                (sw, sh),
+                (px + 110.0, py + 140.0),
+                1.25,
+                "REPAIR & DISENCHANT FOR XP",
+                [168, 224, 186, 235],
+            );
+        }
+
         // Furnace burn flame & cook progress bars (`SET_CONTAINER_DATA`)
         if matches!(
             m.container.menu,
@@ -1590,6 +1989,14 @@ pub fn build_full_ui_vertices(m: &HudModel) -> Vec<UiVertex> {
                     [sx + 6.0, sy + 15.0, sw_px - 12.0, sh_px - 21.0],
                     [s.side_color[0], s.side_color[1], s.side_color[2], 255],
                 );
+                if s.enchanted {
+                    push_slot_enchant_glint(
+                        &mut out,
+                        (sw, sh),
+                        [sx + 4.0, sy + 4.0, sw_px - 8.0, sh_px - 8.0],
+                        m.container.glint_time + (slot_idx as f32) * 0.27,
+                    );
+                }
                 if s.count > 1 {
                     let cstr = s.count.to_string();
                     push_text_px(
@@ -1614,24 +2021,65 @@ pub fn build_full_ui_vertices(m: &HudModel) -> Vec<UiVertex> {
             }
         }
 
-        // Hover tooltip
+        // Hover tooltip (supports custom name + enchantment lines!)
         if let Some(hov) = m.container.hovered_slot
             && let Some(s) = m.container.slots.get(hov)
             && s.count > 0
-            && !s.label.is_empty()
+            && (!s.label.is_empty() || s.custom_name_str().is_some())
         {
-            let tw = ((s.label.len() as f32) * 9.0 + 16.0).max(60.0);
+            let title_line = s
+                .custom_name_str()
+                .map(|c| c.to_ascii_uppercase())
+                .unwrap_or_else(|| s.label.to_ascii_uppercase());
+            let mut ench_lines: Vec<String> = s
+                .enchantments_slice()
+                .iter()
+                .map(|&(eid, lvl)| format_enchantment_line(eid, lvl))
+                .collect();
+            if s.enchanted && ench_lines.is_empty() {
+                ench_lines.push("ENCHANTED".to_owned());
+            }
+            let max_chars = title_line
+                .len()
+                .max(ench_lines.iter().map(|l| l.len()).max().unwrap_or(0));
+            let tw = ((max_chars as f32) * 9.0 + 18.0).max(76.0);
+            let th = 22.0 + (ench_lines.len() as f32) * 16.0;
             let tx = (m.container.cursor_px[0] + 14.0).min(sw - tw - 8.0);
-            let ty = (m.container.cursor_px[1] - 24.0).max(8.0);
-            push_rect_px(&mut out, sw, sh, [tx, ty, tw, 20.0], [14, 16, 26, 240]);
+            let ty = (m.container.cursor_px[1] - th - 4.0).max(8.0);
+            push_rect_px(
+                &mut out,
+                sw,
+                sh,
+                [tx - 2.0, ty - 2.0, tw + 4.0, th + 4.0],
+                if s.enchanted {
+                    [138, 72, 224, 245]
+                } else {
+                    [62, 70, 92, 240]
+                },
+            );
+            push_rect_px(&mut out, sw, sh, [tx, ty, tw, th], [14, 16, 26, 246]);
             push_text_px(
                 &mut out,
                 (sw, sh),
                 (tx + 8.0, ty + 4.0),
                 1.5,
-                s.label,
-                [245, 248, 255, 255],
+                &title_line,
+                if s.enchanted {
+                    [165, 228, 255, 255]
+                } else {
+                    [245, 248, 255, 255]
+                },
             );
+            for (li, line) in ench_lines.iter().enumerate() {
+                push_text_px(
+                    &mut out,
+                    (sw, sh),
+                    (tx + 8.0, ty + 22.0 + (li as f32) * 16.0),
+                    1.3,
+                    line,
+                    [194, 146, 255, 255],
+                );
+            }
         }
 
         // Recipe Book Toggle Button + Sidebar (`Phase 13`)
@@ -1976,4 +2424,29 @@ pub fn build_full_ui_vertices(m: &HudModel) -> Vec<UiVertex> {
     }
 
     out
+}
+
+/// Renders an animated violet-magenta enchanted glint shimmer band across an item slot icon.
+fn push_slot_enchant_glint(
+    out: &mut Vec<UiVertex>,
+    screen: (f32, f32),
+    rect: [f32; 4],
+    phase: f32,
+) {
+    let (sw, sh) = screen;
+    let [x, y, w, h] = rect;
+    let pulse = 0.5 + 0.5 * (phase * 3.2).sin();
+    let alpha = (68.0 + pulse * 58.0) as u8;
+    // Soft violet sheen tint over the entire item icon
+    push_rect_px(out, sw, sh, [x, y, w, h], [176, 86, 255, alpha / 2]);
+    // Scrolling bright diagonal glint stripe
+    let band_t = (phase * 0.75).rem_euclid(1.0);
+    let band_x = x + band_t * (w - 6.0).max(2.0);
+    push_rect_px(
+        out,
+        sw,
+        sh,
+        [band_x, y, 5.0f32.min(w), h],
+        [226, 152, 255, alpha],
+    );
 }

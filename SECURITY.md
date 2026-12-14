@@ -11,8 +11,8 @@
 - Default/production builds strictly require official online-mode authentication (`RSA` public-key exchange -> HTTPS `sessionserver.mojang.com/session/minecraft/join` via `rustls-tls` -> `AES-128-CFB8` stream encryption) and never expose offline/ownership-bypass flags.
 
 ### 1.2 Zero-Panic Untrusted Server Packet & Asset Parsing
-- Because any remote multiplayer server must be treated as untrusted, `ground-protocol` and `ground-world` validate `VarInt` lengths, zlib decompression sizes, palette indices, chunk section counts, and `16x16` PNG dimensions using typed `Result` errors without panicking on malformed bytes.
-- Audio and chunk-meshing workers enforce bounded channel/particle/vertex caps so malicious server packet bursts cannot exhaust client memory.
+- Because any remote multiplayer server must be treated as untrusted, `ground-protocol` and `ground-world` validate `VarInt` lengths, zlib decompression sizes, item data component counts (`damage`, `custom_name`, `enchantments`, `repair_cost`, `stored_enchantments`), entity metadata serializer bounds, palette indices, chunk section counts, and `16x16` PNG dimensions using typed `Result` errors without panicking on malformed bytes.
+- Audio, particle, UI tooltip, and chunk-meshing workers enforce bounded channel/particle/vertex/inline-buffer caps so malicious server packet bursts cannot exhaust client memory.
 
 ### 1.3 Clean-Room Asset Isolation & Skin URL Allowlist
 - `LocalMojangAssets` reads textures and `.ogg` audio strictly read-only from the user-designated local official `--assets-dir` path without executing external code from asset packs.

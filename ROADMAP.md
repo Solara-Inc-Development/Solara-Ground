@@ -12,16 +12,16 @@ See [PHASES.md](./PHASES.md) for the per-phase table.
 - Standard MC `26.3` (`777`) online-mode protocol (`SessionConfig`), `11` modular crates, `rayon` greedy mesher (`8`-byte vertices), single-VBO `wgpu` Mega-Buffer (`multi_draw_indexed_indirect`).
 - Day/Night sky & fog, biome colors, live Torch/Glowstone light, `F5` camera, swimming, ladders, doors, `8` 3D mobs, arrows & drops, particles, pixel-font HUD (hearts, armor, hunger, XP, effects), `E` inventory/quick-craft, chat with `Tab` completion, WAV audio.
 
-## Stage 1: Fully Playable Client (`Phases 11–18`) — FIRST PRIORITY
+## Stage 1: Fully Playable Client (`Phases 11–18`) — DONE
 - Mining timers, crack overlay, durability bars, sneak + ledge-guard.
 - Real mouse container screens and a recipe book.
 - Real block shapes and textures loaded at runtime from the player's official game files, biome tinting, smooth lighting.
 - Flowing water/lava, oxygen HUD, buckets.
 - `.ogg` 3D audio, player skins & capes.
 - Title screen with Singleplayer (runs a local server) and Multiplayer, full options menu, `F3` debug screen.
-- Enchanting/Anvil/Grindstone screens, glint shader, crops and baby mobs.
+- Enchanting/Anvil/Grindstone screens, glint shader, XP orbs, crop stages & baby mob scaling.
 
-## Stage 2: Beat-the-Game Progression (`Phases 19–25`)
+## Stage 2: Beat-the-Game Progression (`Phases 19–25`) — NEXT STAGE
 - Brewing UI and effect icons; boats, minecarts, mounts, fishing.
 - Nether visuals, Wither, smithing & trims, beacon beams.
 - End sky, **Ender Dragon**, shulkers, **Elytra flight**.

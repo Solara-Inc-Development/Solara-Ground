@@ -503,9 +503,50 @@ pub fn encode_set_carried_item(slot: u16) -> Vec<u8> {
     w.into_inner()
 }
 
-/// Official `minecraft:max_damage` and `minecraft:damage` protocol IDs in `Registries.DATA_COMPONENT_TYPE`.
+/// Official MC `26.3` `Registries.DATA_COMPONENT_TYPE` protocol IDs.
 pub const DATA_COMPONENT_MAX_DAMAGE_ID: i32 = 2;
 pub const DATA_COMPONENT_DAMAGE_ID: i32 = 3;
+pub const DATA_COMPONENT_CUSTOM_NAME_ID: i32 = 6;
+pub const DATA_COMPONENT_ENCHANTMENTS_ID: i32 = 13;
+pub const DATA_COMPONENT_REPAIR_COST_ID: i32 = 19;
+pub const DATA_COMPONENT_GLINT_OVERRIDE_ID: i32 = 21;
+pub const DATA_COMPONENT_STORED_ENCHANTMENTS_ID: i32 = 45;
+
+/// Rich decoded MC `26.3` `ItemStack` carrying damage, enchantments, repair cost, glint & custom name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DecodedItemStack {
+    pub item_id: u32,
+    pub count: u8,
+    pub damage: u16,
+    pub repair_cost: u8,
+    pub enchantments: Vec<(u8, u8)>,
+    pub glint_override: Option<bool>,
+    pub custom_name: Option<String>,
+}
+
+impl DecodedItemStack {
+    #[inline]
+    pub fn has_glint(&self) -> bool {
+        if let Some(ov) = self.glint_override {
+            return ov;
+        }
+        !self.enchantments.is_empty()
+    }
+}
+
+/// Decoded partial `SET_ENTITY_DATA` (`0x65`) update covering player pose/air/fire, AgeableMob baby flag,
+/// Sheep sheared bit, and ExperienceOrb XP value.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EntityMetadataUpdate {
+    pub has_shared_flags: bool,
+    pub on_fire: bool,
+    pub sneaking: bool,
+    pub sprinting: bool,
+    pub air_supply: Option<i32>,
+    pub is_baby: Option<bool>,
+    pub sheared: Option<bool>,
+    pub xp_value: Option<i32>,
+}
 
 /// Bitfield flags for MC `26.3` `ServerboundPlayerInputPacket` (`c2s::PLAYER_INPUT = 0x2B`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -566,6 +607,33 @@ impl PlayerInputFlags {
     pub const fn sprinting(self) -> bool {
         (self.raw & Self::SPRINT) != 0
     }
+}
+
+/// Encodes MC `26.3` `ServerboundContainerButtonClickPacket` (`c2s::CONTAINER_BUTTON_CLICK = 0x11`).
+pub fn encode_container_button_click(container_id: i32, button_id: i32) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(10);
+    w.write_varint(container_id);
+    w.write_varint(button_id);
+    w.into_inner()
+}
+
+/// Encodes MC `26.3` `ServerboundRenameItemPacket` (`c2s::RENAME_ITEM = 0x31`).
+pub fn encode_rename_item(name: &str) -> Vec<u8> {
+    let clipped: String = name.chars().take(50).collect();
+    let mut w = PacketWriter::with_capacity(4 + clipped.len());
+    w.write_string(&clipped);
+    w.into_inner()
+}
+
+/// Encodes MC `26.3` `ServerboundInteractPacket` (`c2s::INTERACT = 0x1A`):
+/// `(entityId: VarInt, hand: VarInt, location: LpVec3::ZERO(0x00), usingSecondaryAction: bool)`.
+pub fn encode_interact_entity(entity_id: i32, hand: i32, using_secondary_action: bool) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(10);
+    w.write_varint(entity_id);
+    w.write_varint(hand);
+    w.write_u8(0); // Vec3.LP_STREAM_CODEC ZERO
+    w.write_bool(using_secondary_action);
+    w.into_inner()
 }
 
 /// Encodes `ServerboundContainerClosePacket` (`c2s::CONTAINER_CLOSE = 0x13`).
@@ -1010,9 +1078,7 @@ pub enum PlayServerEvent {
     },
     SetPlayerInventory {
         slot: usize,
-        item_id: u32,
-        count: u8,
-        damage: u16,
+        item: DecodedItemStack,
     },
     OpenScreen {
         container_id: i32,
@@ -1022,14 +1088,14 @@ pub enum PlayServerEvent {
     ContainerSetContent {
         container_id: i32,
         state_id: i32,
-        items: Vec<(u32, u8, u16)>,
-        carried: (u32, u8, u16),
+        items: Vec<DecodedItemStack>,
+        carried: DecodedItemStack,
     },
     ContainerSetSlot {
         container_id: i32,
         state_id: i32,
         slot: i16,
-        item: (u32, u8, u16),
+        item: DecodedItemStack,
     },
     ContainerSetData {
         container_id: i32,
@@ -1058,6 +1124,13 @@ pub enum PlayServerEvent {
         sneaking: bool,
         sprinting: bool,
         air_supply: Option<i32>,
+        is_baby: Option<bool>,
+        sheared: Option<bool>,
+        xp_value: Option<i32>,
+    },
+    EntityEvent {
+        entity_id: i32,
+        status: i8,
     },
     TakeItemEntity {
         item_entity_id: i32,
@@ -1300,9 +1373,9 @@ pub async fn read_next_play_event(conn: &mut ClientConnection) -> ProtocolResult
                 let count = r.read_usize_bounded(256)?;
                 let mut items = Vec::with_capacity(count);
                 for _ in 0..count {
-                    items.push(read_optional_item_stack(&mut r)?);
+                    items.push(read_optional_item_stack_full(&mut r)?);
                 }
-                let carried = read_optional_item_stack(&mut r)?;
+                let carried = read_optional_item_stack_full(&mut r)?;
                 return Ok(PlayServerEvent::ContainerSetContent {
                     container_id,
                     state_id,
@@ -1315,7 +1388,7 @@ pub async fn read_next_play_event(conn: &mut ClientConnection) -> ProtocolResult
                 let container_id = r.read_varint()?;
                 let state_id = r.read_varint()?;
                 let slot = r.read_i16()?;
-                let item = read_optional_item_stack(&mut r)?;
+                let item = read_optional_item_stack_full(&mut r)?;
                 return Ok(PlayServerEvent::ContainerSetSlot {
                     container_id,
                     state_id,
@@ -1416,28 +1489,30 @@ pub async fn read_next_play_event(conn: &mut ClientConnection) -> ProtocolResult
             s2c::SET_ENTITY_DATA => {
                 let mut r = PacketReader::new(&payload);
                 let entity_id = r.read_varint()?;
-                if let Some((on_fire, sneaking, sprinting, air_supply)) =
-                    decode_entity_metadata_partial(&mut r)
-                {
+                if let Some(meta) = decode_entity_metadata_ext(&mut r) {
                     return Ok(PlayServerEvent::EntityPoseFlags {
                         entity_id,
-                        on_fire,
-                        sneaking,
-                        sprinting,
-                        air_supply,
+                        on_fire: meta.on_fire,
+                        sneaking: meta.sneaking,
+                        sprinting: meta.sprinting,
+                        air_supply: meta.air_supply,
+                        is_baby: meta.is_baby,
+                        sheared: meta.sheared,
+                        xp_value: meta.xp_value,
                     });
                 }
                 return Ok(PlayServerEvent::Other(pkt_id));
             }
+            s2c::ENTITY_EVENT => {
+                let mut r = PacketReader::new(&payload);
+                let entity_id = r.read_i32()?;
+                let status = r.read_i8()?;
+                return Ok(PlayServerEvent::EntityEvent { entity_id, status });
+            }
             s2c::SET_PLAYER_INVENTORY => {
                 let mut r = PacketReader::new(&payload);
-                let (slot, item_id, count, damage) = decode_set_player_inventory_slot(&mut r)?;
-                return Ok(PlayServerEvent::SetPlayerInventory {
-                    slot,
-                    item_id,
-                    count,
-                    damage,
-                });
+                let (slot, item) = decode_set_player_inventory_slot_full(&mut r)?;
+                return Ok(PlayServerEvent::SetPlayerInventory { slot, item });
             }
             s2c::TAKE_ITEM_ENTITY => {
                 let mut r = PacketReader::new(&payload);
@@ -1518,56 +1593,120 @@ pub async fn read_next_play_event(conn: &mut ClientConnection) -> ProtocolResult
     }
 }
 
-/// Decodes MC `26.3` `ItemStack.OPTIONAL_STREAM_CODEC` into `(item_id, count, damage)`.
-pub fn read_optional_item_stack(r: &mut PacketReader<'_>) -> ProtocolResult<(u32, u8, u16)> {
+/// Decodes MC `26.3` `ItemStack.OPTIONAL_STREAM_CODEC` including `damage`, `custom_name`,
+/// `enchantments` (`13`), `stored_enchantments` (`45`), `repair_cost` (`19`), and `enchantment_glint_override` (`21`).
+pub fn read_optional_item_stack_full(r: &mut PacketReader<'_>) -> ProtocolResult<DecodedItemStack> {
     let raw_cnt = r.read_varint()?;
     if raw_cnt <= 0 {
-        return Ok((0, 0, 0));
+        return Ok(DecodedItemStack::default());
     }
-    let id = r.read_varint()?.max(0) as u32;
+    let item_id = r.read_varint()?.max(0) as u32;
     let count = raw_cnt.min(99) as u8;
-    let mut damage = 0u16;
+    let mut out = DecodedItemStack {
+        item_id,
+        count,
+        ..Default::default()
+    };
     if r.remaining() > 0 {
         let added = r.read_varint()?.max(0) as usize;
-        let _removed = r.read_varint()?;
-        for _ in 0..added.min(32) {
+        let removed = r.read_varint()?.max(0) as usize;
+        for _ in 0..added.min(64) {
             if r.remaining() == 0 {
                 break;
             }
             let comp_id = r.read_varint()?;
             match comp_id {
                 DATA_COMPONENT_DAMAGE_ID => {
-                    damage = r.read_varint()?.clamp(0, 65535) as u16;
+                    out.damage = r.read_varint()?.clamp(0, 65535) as u16;
                 }
-                1 | DATA_COMPONENT_MAX_DAMAGE_ID | 19 => {
+                DATA_COMPONENT_REPAIR_COST_ID => {
+                    out.repair_cost = r.read_varint()?.clamp(0, 255) as u8;
+                }
+                1 | DATA_COMPONENT_MAX_DAMAGE_ID => {
                     let _ = r.read_varint()?;
+                }
+                DATA_COMPONENT_CUSTOM_NAME_ID => {
+                    if let Ok(tag) = read_network_nbt(r) {
+                        let s = nbt_text_to_plain(&tag);
+                        if !s.is_empty() {
+                            out.custom_name = Some(s);
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                DATA_COMPONENT_ENCHANTMENTS_ID | DATA_COMPONENT_STORED_ENCHANTMENTS_ID => {
+                    let len = r.read_varint()?.clamp(0, 32) as usize;
+                    for _ in 0..len {
+                        let eid = r.read_varint()?.clamp(0, 255) as u8;
+                        let lvl = r.read_varint()?.clamp(0, 255) as u8;
+                        if lvl > 0 {
+                            out.enchantments.push((eid, lvl));
+                        }
+                    }
+                }
+                DATA_COMPONENT_GLINT_OVERRIDE_ID => {
+                    out.glint_override = Some(r.read_bool()?);
                 }
                 4 => {}
                 _ => break,
             }
         }
+        for _ in 0..removed.min(64) {
+            if r.remaining() == 0 {
+                break;
+            }
+            let _ = r.read_varint()?;
+        }
     }
-    Ok((id, count, damage))
+    Ok(out)
+}
+
+fn nbt_text_to_plain(tag: &crate::nbt::NbtTag) -> String {
+    match tag {
+        crate::nbt::NbtTag::String(s) => s.clone(),
+        crate::nbt::NbtTag::Compound(fields) => {
+            for (k, v) in fields {
+                if k == "text"
+                    && let crate::nbt::NbtTag::String(s) = v
+                {
+                    return s.clone();
+                }
+            }
+            String::new()
+        }
+        _ => String::new(),
+    }
+}
+
+/// Decodes MC `26.3` `ItemStack.OPTIONAL_STREAM_CODEC` into `(item_id, count, damage)`.
+pub fn read_optional_item_stack(r: &mut PacketReader<'_>) -> ProtocolResult<(u32, u8, u16)> {
+    let full = read_optional_item_stack_full(r)?;
+    Ok((full.item_id, full.count, full.damage))
+}
+
+/// Decodes `(slot, DecodedItemStack)` from MC `26.3` `ClientboundSetPlayerInventoryPacket` (`0x6E`).
+pub fn decode_set_player_inventory_slot_full(
+    r: &mut PacketReader<'_>,
+) -> ProtocolResult<(usize, DecodedItemStack)> {
+    let slot = r.read_varint()?.max(0) as usize;
+    let item = read_optional_item_stack_full(r)?;
+    Ok((slot, item))
 }
 
 /// Decodes `(slot, item_id, count, damage)` from MC `26.3` `ClientboundSetPlayerInventoryPacket` (`0x6E`).
 pub fn decode_set_player_inventory_slot(
     r: &mut PacketReader<'_>,
 ) -> ProtocolResult<(usize, u32, u8, u16)> {
-    let slot = r.read_varint()?.max(0) as usize;
-    let (id, count, damage) = read_optional_item_stack(r)?;
-    Ok((slot, id, count, damage))
+    let (slot, item) = decode_set_player_inventory_slot_full(r)?;
+    Ok((slot, item.item_id, item.count, item.damage))
 }
 
-/// Safely extracts `(on_fire, sneaking, sprinting, air_supply)` from MC `26.3` `ClientboundSetEntityDataPacket` (`0x65`).
-pub fn decode_entity_metadata_partial(
-    r: &mut PacketReader<'_>,
-) -> Option<(bool, bool, bool, Option<i32>)> {
+/// Safely extracts player flags/air, AgeableMob `DATA_BABY_ID` (`16`), Sheep `DATA_WOOL_ID` (`18`),
+/// and ExperienceOrb `DATA_VALUE` (`8`) from MC `26.3` `ClientboundSetEntityDataPacket` (`0x65`).
+pub fn decode_entity_metadata_ext(r: &mut PacketReader<'_>) -> Option<EntityMetadataUpdate> {
     let mut saw_any = false;
-    let mut on_fire = false;
-    let mut sneaking = false;
-    let mut sprinting = false;
-    let mut air_supply = None;
+    let mut out = EntityMetadataUpdate::default();
     while r.remaining() > 0 {
         let index = r.read_u8().ok()?;
         if index == 0xFF {
@@ -1579,9 +1718,14 @@ pub fn decode_entity_metadata_partial(
                 // BYTE
                 let b = r.read_u8().ok()?;
                 if index == 0 {
-                    on_fire |= (b & 0x01) != 0;
-                    sneaking |= (b & 0x02) != 0;
-                    sprinting |= (b & 0x08) != 0;
+                    out.has_shared_flags = true;
+                    out.on_fire |= (b & 0x01) != 0;
+                    out.sneaking |= (b & 0x02) != 0;
+                    out.sprinting |= (b & 0x08) != 0;
+                    saw_any = true;
+                } else if index == 18 {
+                    // Sheep DATA_WOOL_ID (bit 0x10 = sheared)
+                    out.sheared = Some((b & 0x10) != 0);
                     saw_any = true;
                 }
             }
@@ -1589,12 +1733,16 @@ pub fn decode_entity_metadata_partial(
                 // INT (1), BLOCK_STATE (14), POSE (20) -> VarInt
                 let v = r.read_varint().ok()?;
                 if index == 1 && serializer_id == 1 {
-                    air_supply = Some(v);
+                    out.air_supply = Some(v);
                     saw_any = true;
                 } else if index == 6 && serializer_id == 20 {
                     if v == 5 {
-                        sneaking = true;
+                        out.sneaking = true;
                     }
+                    saw_any = true;
+                } else if index == 8 && serializer_id == 1 {
+                    // ExperienceOrb DATA_VALUE
+                    out.xp_value = Some(v);
                     saw_any = true;
                 }
             }
@@ -1602,12 +1750,26 @@ pub fn decode_entity_metadata_partial(
                 let _ = r.read_f32().ok()?;
             }
             8 => {
-                let _ = r.read_bool().ok()?;
+                // BOOLEAN
+                let b = r.read_bool().ok()?;
+                if index == 16 {
+                    // AgeableMob DATA_BABY_ID
+                    out.is_baby = Some(b);
+                    saw_any = true;
+                }
             }
             _ => break,
         }
     }
-    saw_any.then_some((on_fire, sneaking, sprinting, air_supply))
+    saw_any.then_some(out)
+}
+
+/// Safely extracts `(on_fire, sneaking, sprinting, air_supply)` from MC `26.3` `ClientboundSetEntityDataPacket` (`0x65`).
+pub fn decode_entity_metadata_partial(
+    r: &mut PacketReader<'_>,
+) -> Option<(bool, bool, bool, Option<i32>)> {
+    let m = decode_entity_metadata_ext(r)?;
+    Some((m.on_fire, m.sneaking, m.sprinting, m.air_supply))
 }
 
 pub fn decode_entity_pose_and_flags_partial(r: &mut PacketReader<'_>) -> Option<(bool, bool)> {
@@ -1628,6 +1790,8 @@ pub struct InitialPlayBootstrap {
     pub initial_day_time: i64,
     pub initial_inventory: [(u32, u8); 40],
     pub initial_inventory_damage: [u16; 40],
+    pub initial_inventory_full: Vec<DecodedItemStack>,
+    pub initial_entity_metadata: Vec<(i32, EntityMetadataUpdate)>,
     pub initial_xp: (f32, i32, i32),
 }
 
@@ -1642,10 +1806,12 @@ pub async fn bootstrap_play_session(
     let mut raw_chunk_packets = Vec::new();
     let mut initial_players = Vec::new();
     let mut initial_entities = Vec::new();
+    let mut initial_entity_metadata = Vec::new();
     let mut initial_health = (20.0f32, 20i32);
     let mut initial_day_time = 1000i64;
     let mut initial_inventory = [(0u32, 0u8); 40];
     let mut initial_inventory_damage = [0u16; 40];
+    let mut initial_inventory_full = vec![DecodedItemStack::default(); 40];
     let mut initial_xp = (0.0f32, 0i32, 0i32);
 
     loop {
@@ -1704,12 +1870,21 @@ pub async fn bootstrap_play_session(
                     }
                 }
             }
+            s2c::SET_ENTITY_DATA => {
+                let mut r = PacketReader::new(&payload);
+                if let Ok(eid) = r.read_varint()
+                    && let Some(meta) = decode_entity_metadata_ext(&mut r)
+                {
+                    initial_entity_metadata.push((eid, meta));
+                }
+            }
             s2c::SET_PLAYER_INVENTORY => {
                 let mut r = PacketReader::new(&payload);
-                let (slot, iid, cnt, dmg) = decode_set_player_inventory_slot(&mut r)?;
+                let (slot, item) = decode_set_player_inventory_slot_full(&mut r)?;
                 if slot < initial_inventory.len() {
-                    initial_inventory[slot] = (iid, cnt);
-                    initial_inventory_damage[slot] = dmg;
+                    initial_inventory[slot] = (item.item_id, item.count);
+                    initial_inventory_damage[slot] = item.damage;
+                    initial_inventory_full[slot] = item;
                 }
             }
             s2c::CHUNK_BATCH_FINISHED => {
@@ -1737,6 +1912,8 @@ pub async fn bootstrap_play_session(
                     initial_day_time,
                     initial_inventory,
                     initial_inventory_damage,
+                    initial_inventory_full,
+                    initial_entity_metadata,
                     initial_xp,
                 });
             }
@@ -1879,5 +2056,77 @@ mod tests {
             entries[0].properties[0].signature.as_deref(),
             Some("mojang_sig")
         );
+    }
+
+    #[test]
+    fn enchanting_anvil_item_components_and_mob_metadata_decode() {
+        // Enchanted + renamed + damaged item stack
+        let mut w = PacketWriter::new();
+        w.write_varint(1); // count
+        w.write_varint(850); // item_id
+        w.write_varint(4); // added: damage, custom_name, enchantments, repair_cost
+        w.write_varint(0); // removed
+        w.write_varint(DATA_COMPONENT_DAMAGE_ID);
+        w.write_varint(15);
+        w.write_varint(DATA_COMPONENT_CUSTOM_NAME_ID);
+        w.write_u8(0x08);
+        w.write_u16(9);
+        w.write_slice(b"Star Pick");
+        w.write_varint(DATA_COMPONENT_ENCHANTMENTS_ID);
+        w.write_varint(2);
+        w.write_varint(8); // efficiency
+        w.write_varint(4);
+        w.write_varint(23); // mending
+        w.write_varint(1);
+        w.write_varint(DATA_COMPONENT_REPAIR_COST_ID);
+        w.write_varint(3);
+        let mut r = PacketReader::new(w.as_slice());
+        let st = read_optional_item_stack_full(&mut r).unwrap();
+        assert_eq!(st.item_id, 850);
+        assert_eq!(st.damage, 15);
+        assert_eq!(st.repair_cost, 3);
+        assert_eq!(st.custom_name.as_deref(), Some("Star Pick"));
+        assert_eq!(st.enchantments, vec![(8, 4), (23, 1)]);
+        assert!(st.has_glint());
+
+        // Baby sheared sheep metadata
+        let mut mw = PacketWriter::new();
+        mw.write_u8(16);
+        mw.write_varint(8);
+        mw.write_bool(true);
+        mw.write_u8(18);
+        mw.write_varint(0);
+        mw.write_u8(0x10);
+        mw.write_u8(0xFF);
+        let mut mr = PacketReader::new(mw.as_slice());
+        let meta = decode_entity_metadata_ext(&mut mr).unwrap();
+        assert_eq!(meta.is_baby, Some(true));
+        assert_eq!(meta.sheared, Some(true));
+
+        // XP orb metadata
+        let mut xw = PacketWriter::new();
+        xw.write_u8(8);
+        xw.write_varint(1);
+        xw.write_varint(7);
+        xw.write_u8(0xFF);
+        let mut xr = PacketReader::new(xw.as_slice());
+        let xmeta = decode_entity_metadata_ext(&mut xr).unwrap();
+        assert_eq!(xmeta.xp_value, Some(7));
+
+        let btn = encode_container_button_click(3, 2);
+        let mut br = PacketReader::new(&btn);
+        assert_eq!(br.read_varint().unwrap(), 3);
+        assert_eq!(br.read_varint().unwrap(), 2);
+
+        let ren = encode_rename_item("Excalibur");
+        let mut rr = PacketReader::new(&ren);
+        assert_eq!(rr.read_string(64).unwrap(), "Excalibur");
+
+        let inter = encode_interact_entity(55, 0, false);
+        let mut ir = PacketReader::new(&inter);
+        assert_eq!(ir.read_varint().unwrap(), 55);
+        assert_eq!(ir.read_varint().unwrap(), 0);
+        assert_eq!(ir.read_u8().unwrap(), 0);
+        assert!(!ir.read_bool().unwrap());
     }
 }

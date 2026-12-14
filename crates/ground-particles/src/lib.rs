@@ -123,6 +123,53 @@ impl ParticleWorld {
         }
     }
 
+    /// Spawns floating crimson love-heart particles above breeding animals (`ENTITY_EVENT 18`).
+    pub fn spawn_love_hearts(&mut self, pos: Vec3) {
+        for _ in 0..8 {
+            let ox = (self.next_f32() - 0.5) * 0.9;
+            let oy = 0.7 + self.next_f32() * 0.55;
+            let oz = (self.next_f32() - 0.5) * 0.9;
+            let vx = (self.next_f32() - 0.5) * 0.35;
+            let vy = 0.85 + self.next_f32() * 0.45;
+            let vz = (self.next_f32() - 0.5) * 0.35;
+            let life = 0.85 + self.next_f32() * 0.4;
+            self.push_capped(Particle {
+                pos: pos + Vec3::new(ox, oy, oz),
+                vel: Vec3::new(vx, vy, vz),
+                half_extents: Vec3::splat(0.085),
+                color: [236, 48, 86, 255],
+                gravity_scale: 0.0,
+                life_left: life,
+            });
+        }
+    }
+
+    /// Spawns emerald green growth sparkles when Bone Meal accelerates a crop (`LEVEL_EVENT 1505`).
+    pub fn spawn_bonemeal_sparkles(&mut self, block_pos: [i32; 3]) {
+        let base = Vec3::new(
+            block_pos[0] as f32 + 0.5,
+            block_pos[1] as f32 + 0.4,
+            block_pos[2] as f32 + 0.5,
+        );
+        for _ in 0..14 {
+            let ox = (self.next_f32() - 0.5) * 0.95;
+            let oy = self.next_f32() * 0.75;
+            let oz = (self.next_f32() - 0.5) * 0.95;
+            let vx = (self.next_f32() - 0.5) * 0.4;
+            let vy = 0.75 + self.next_f32() * 0.6;
+            let vz = (self.next_f32() - 0.5) * 0.4;
+            let life = 0.55 + self.next_f32() * 0.35;
+            self.push_capped(Particle {
+                pos: base + Vec3::new(ox, oy, oz),
+                vel: Vec3::new(vx, vy, vz),
+                half_extents: Vec3::splat(0.055),
+                color: [98, 244, 118, 255],
+                gravity_scale: 0.0,
+                life_left: life,
+            });
+        }
+    }
+
     /// Advances active particles and spawns falling Overworld 3D rain streaks around `camera_pos`.
     pub fn step(&mut self, dt: f32, camera_pos: Vec3) {
         let dt = dt.clamp(0.0, 0.1);

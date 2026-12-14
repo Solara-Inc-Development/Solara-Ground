@@ -40,6 +40,10 @@ This document records key technical decisions and the engineering reasoning behi
 - **Decision (2026-12-07, Phase 16):** Decode local Mojang `.ogg` Vorbis streams using pure-Rust `lewton` (avoiding C/FFI `libvorbis` toolchains on Windows/Linux CI) with procedural 16-bit PCM fallback when offline assets are absent, and strictly restrict decoded `PLAYER_INFO_UPDATE` profile skin/cape URLs to `https://textures.minecraft.net/texture/...`.
 - **Reasoning:** Keeps Windows & Linux cross-compilation self-contained while preventing arbitrary SSRF/third-party image fetches from untrusted multiplayer servers.
 
+## ADR-010: Dedicated Additive Glint Shader (`glint.wgsl`) & Zero-Allocation `UiSlotDisplay`
+- **Decision (2026-12-14, Phase 18):** Implement enchanted item shimmer as a dedicated additive WGSL pipeline (`glint.wgsl`, scrolling dual-wave violet bands) for 3D held/dropped items alongside animated diagonal shimmer quads in `ground-ui`, while keeping `UiSlotDisplay` `Copy` with inline enchantment/name metadata (`[(u8, u8); 6]`, `[u8; 32]`).
+- **Reasoning:** Avoids heap allocations per HUD frame and keeps enchanted item rendering self-contained without requiring Mojang's `enchanted_glint_*.png` files in CI or clean-room builds.
+
 ---
 
 > **NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.**
