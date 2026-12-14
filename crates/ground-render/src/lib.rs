@@ -12,9 +12,11 @@ use ground_effects::ClientEffects;
 use ground_particles::{Particle, ParticleWorld};
 use ground_progression::ProgressionState;
 use ground_ui::{
-    ContainerMenuKind, HudModel, QUICK_CRAFT_RECIPES, RecipeBookEntryUi, RecipeBookHitAction,
-    UiSlotDisplay, UiVertex, build_full_ui_vertices, hit_test_container_slot, hit_test_recipe_book,
-    is_inside_container_panel, is_inside_recipe_book_panel,
+    AppScreen, ClientOptions, ContainerMenuKind, HudModel, KeyAction, MenuHitAction, MenuState,
+    OptionsTab, QUICK_CRAFT_RECIPES, RecipeBookEntryUi, RecipeBookHitAction, ServerListEntry,
+    ServerPingState, SingleplayerWorldEntry, UiSlotDisplay, UiVertex, build_full_ui_vertices,
+    build_menu_ui_vertices, hit_test_container_slot, hit_test_menu, hit_test_pause_menu,
+    hit_test_recipe_book, is_inside_container_panel, is_inside_recipe_book_panel,
 };
 use ground_world::assets::{BlockTextureAtlas, TILE_SIZE, procedural_block_color};
 use ground_world::generated_blocks;
@@ -152,6 +154,39 @@ pub enum RenderSceneUpdate {
         skin_rgba: Vec<u8>,
         cape_rgba: Option<Vec<u8>>,
     },
+    MenuServerPing {
+        index: usize,
+        ping: ServerPingState,
+    },
+    MenuWorldsUpdated(Vec<SingleplayerWorldEntry>),
+    MenuConnectionStatus(String),
+    MenuConnectionError(String),
+    EnterWorld(Box<EnterWorldPayload>),
+    DisconnectedToMenu(String),
+    F3WorldInfo {
+        sky_light: u8,
+        block_light: u8,
+        biome_name: String,
+        targeted_block: Option<[i32; 3]>,
+        targeted_block_name: String,
+        targeted_block_props: Vec<String>,
+    },
+}
+
+/// Complete initial world state pushed into `VoxelApp` when joining from Title/Singleplayer/Multiplayer.
+#[derive(Debug)]
+pub struct EnterWorldPayload {
+    pub camera: VoxelCamera,
+    pub sections: Vec<WorldSectionMesh>,
+    pub entities: Vec<RemoteEntityVisual>,
+    pub initial_health: (f32, i32),
+    pub initial_day_time: i64,
+    pub initial_inventory: [(u32, u8); 40],
+    pub initial_inventory_damage: [u16; 40],
+    pub initial_xp: (f32, i32, i32),
+    pub initial_survival: bool,
+    pub initial_chunks: usize,
+    pub server_label: String,
 }
 
 #[derive(Debug, Clone)]
@@ -215,6 +250,25 @@ pub enum ClientWindowAction {
         is_filtering: bool,
     },
     Respawn,
+    SaveOptions(Box<ClientOptions>),
+    SaveServerList(Vec<ServerListEntry>),
+    PingServerList(Vec<(usize, String)>),
+    ConnectMultiplayer {
+        address: String,
+    },
+    LaunchSingleplayer {
+        world: SingleplayerWorldEntry,
+    },
+    CreateAndLaunchWorld {
+        name: String,
+        seed: String,
+        gamemode: String,
+        difficulty: String,
+    },
+    DeleteSingleplayerWorld {
+        folder_name: String,
+    },
+    DisconnectToMenu,
 }
 
 /// Live multiplayer channels wired into `run_voxel_window`.
@@ -1944,6 +1998,8 @@ impl VoxelRenderer {
             paused: false,
             inventory_open: false,
             chat_open: false,
+            f3_open: false,
+            f3: Default::default(),
             chat_input: String::new(),
             tab_hint: String::new(),
             fps: 0,
@@ -2759,6 +2815,113 @@ impl VoxelRenderer {
         frame.present();
         Ok(())
     }
+
+    pub fn set_vsync(&mut self, vsync: bool) {
+        let mode = if vsync {
+            wgpu::PresentMode::AutoVsync
+        } else {
+            wgpu::PresentMode::AutoNoVsync
+        };
+        if self.config.present_mode != mode {
+            self.config.present_mode = mode;
+            self.surface.configure(&self.device, &self.config);
+        }
+    }
+
+    pub fn rebuild_menu_ui(&mut self, menu: &MenuState) {
+        let sw = self.config.width.max(1) as f32;
+        let sh = self.config.height.max(1) as f32;
+        let verts = build_menu_ui_vertices(sw, sh, menu);
+        self.hud_vertex_count = verts.len() as u32;
+        if verts.is_empty() {
+            self.hud_vbo = None;
+        } else {
+            self.hud_vbo = Some(self.device.create_buffer_init(
+                &wgpu::util::BufferInitDescriptor {
+                    label: Some("menu-2d-vbo"),
+                    contents: bytemuck::cast_slice(&verts),
+                    usage: wgpu::BufferUsages::VERTEX,
+                },
+            ));
+        }
+    }
+
+    pub fn render_menu_only(&mut self) -> std::result::Result<(), wgpu::SurfaceError> {
+        let frame = self.surface.get_current_texture()?;
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("menu-frame-encoder"),
+            });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("menu-2d-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.06,
+                            g: 0.09,
+                            b: 0.16,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            if self.hud_vertex_count > 0
+                && let Some(hud_vbo) = &self.hud_vbo
+            {
+                pass.set_pipeline(&self.hud_pipeline);
+                pass.set_vertex_buffer(0, hud_vbo.slice(..));
+                pass.draw(0..self.hud_vertex_count, 0..1);
+            }
+        }
+        self.queue.submit(std::iter::once(encoder.finish()));
+        frame.present();
+        Ok(())
+    }
+
+    pub fn enter_world_session(&mut self, payload: &EnterWorldPayload) {
+        self.upload_sections(&payload.sections);
+        self.hud_model.chunk_count = payload.initial_chunks;
+        self.set_entities(payload.entities.clone());
+        self.hud_model.health = payload.initial_health.0;
+        self.hud_model.food = payload.initial_health.1;
+        self.hud_model.day_time_ticks = payload.initial_day_time;
+        self.hud_model.survival_physics = payload.initial_survival;
+        self.hud_model.paused = false;
+        self.hud_model.inventory_open = false;
+        self.hud_model.chat_open = false;
+        self.hud_model.container.open = false;
+        self.hud_model.f3.server_label = payload.server_label.clone();
+        self.update_experience(
+            payload.initial_xp.0,
+            payload.initial_xp.1,
+            payload.initial_xp.2,
+        );
+        for (slot, &(item_id, count)) in payload.initial_inventory.iter().enumerate() {
+            let dmg = payload
+                .initial_inventory_damage
+                .get(slot)
+                .copied()
+                .unwrap_or(0);
+            if slot < self.hud_model.inventory_slots.len() {
+                self.hud_model.inventory_slots[slot] =
+                    ui_slot_for_item_damaged(item_id, count, dmg);
+            } else if (36..40).contains(&slot) {
+                self.update_armor_slot(slot - 36, item_id, count);
+            }
+        }
+        self.rebuild_hud();
+    }
 }
 
 pub struct WindowLaunchConfig {
@@ -2775,6 +2938,12 @@ pub struct WindowLaunchConfig {
     pub initial_survival: bool,
     pub initial_chunks: usize,
     pub bridge: Option<LiveRenderBridge>,
+    pub initial_screen: AppScreen,
+    pub initial_options: ClientOptions,
+    pub initial_servers: Vec<ServerListEntry>,
+    pub initial_worlds: Vec<SingleplayerWorldEntry>,
+    pub singleplayer_server_found: bool,
+    pub server_label: String,
 }
 
 struct VoxelApp {
@@ -2784,6 +2953,8 @@ struct VoxelApp {
     camera: VoxelCamera,
     window: Option<Arc<Window>>,
     renderer: Option<VoxelRenderer>,
+    menu: MenuState,
+    f3_open: bool,
     pressed_keys: HashSet<KeyCode>,
     lmb_held: bool,
     drag_button: Option<u8>,
@@ -2802,7 +2973,478 @@ struct VoxelApp {
     fps_frames: u32,
 }
 
+fn keycode_to_mc_name(code: KeyCode) -> Option<&'static str> {
+    Some(match code {
+        KeyCode::KeyA => "key.keyboard.a",
+        KeyCode::KeyB => "key.keyboard.b",
+        KeyCode::KeyC => "key.keyboard.c",
+        KeyCode::KeyD => "key.keyboard.d",
+        KeyCode::KeyE => "key.keyboard.e",
+        KeyCode::KeyF => "key.keyboard.f",
+        KeyCode::KeyG => "key.keyboard.g",
+        KeyCode::KeyH => "key.keyboard.h",
+        KeyCode::KeyI => "key.keyboard.i",
+        KeyCode::KeyJ => "key.keyboard.j",
+        KeyCode::KeyK => "key.keyboard.k",
+        KeyCode::KeyL => "key.keyboard.l",
+        KeyCode::KeyM => "key.keyboard.m",
+        KeyCode::KeyN => "key.keyboard.n",
+        KeyCode::KeyO => "key.keyboard.o",
+        KeyCode::KeyP => "key.keyboard.p",
+        KeyCode::KeyQ => "key.keyboard.q",
+        KeyCode::KeyR => "key.keyboard.r",
+        KeyCode::KeyS => "key.keyboard.s",
+        KeyCode::KeyT => "key.keyboard.t",
+        KeyCode::KeyU => "key.keyboard.u",
+        KeyCode::KeyV => "key.keyboard.v",
+        KeyCode::KeyW => "key.keyboard.w",
+        KeyCode::KeyX => "key.keyboard.x",
+        KeyCode::KeyY => "key.keyboard.y",
+        KeyCode::KeyZ => "key.keyboard.z",
+        KeyCode::Space => "key.keyboard.space",
+        KeyCode::ShiftLeft => "key.keyboard.left.shift",
+        KeyCode::ShiftRight => "key.keyboard.right.shift",
+        KeyCode::ControlLeft => "key.keyboard.left.control",
+        KeyCode::ControlRight => "key.keyboard.right.control",
+        KeyCode::AltLeft => "key.keyboard.left.alt",
+        KeyCode::AltRight => "key.keyboard.right.alt",
+        KeyCode::Tab => "key.keyboard.tab",
+        KeyCode::F1 => "key.keyboard.f1",
+        KeyCode::F2 => "key.keyboard.f2",
+        KeyCode::F3 => "key.keyboard.f3",
+        KeyCode::F4 => "key.keyboard.f4",
+        KeyCode::F5 => "key.keyboard.f5",
+        KeyCode::F6 => "key.keyboard.f6",
+        KeyCode::F7 => "key.keyboard.f7",
+        KeyCode::F8 => "key.keyboard.f8",
+        KeyCode::F9 => "key.keyboard.f9",
+        KeyCode::F10 => "key.keyboard.f10",
+        KeyCode::F11 => "key.keyboard.f11",
+        KeyCode::F12 => "key.keyboard.f12",
+        _ => return None,
+    })
+}
+
+fn mc_name_to_keycode(name: &str) -> Option<KeyCode> {
+    Some(match name {
+        "key.keyboard.a" => KeyCode::KeyA,
+        "key.keyboard.b" => KeyCode::KeyB,
+        "key.keyboard.c" => KeyCode::KeyC,
+        "key.keyboard.d" => KeyCode::KeyD,
+        "key.keyboard.e" => KeyCode::KeyE,
+        "key.keyboard.f" => KeyCode::KeyF,
+        "key.keyboard.g" => KeyCode::KeyG,
+        "key.keyboard.h" => KeyCode::KeyH,
+        "key.keyboard.i" => KeyCode::KeyI,
+        "key.keyboard.j" => KeyCode::KeyJ,
+        "key.keyboard.k" => KeyCode::KeyK,
+        "key.keyboard.l" => KeyCode::KeyL,
+        "key.keyboard.m" => KeyCode::KeyM,
+        "key.keyboard.n" => KeyCode::KeyN,
+        "key.keyboard.o" => KeyCode::KeyO,
+        "key.keyboard.p" => KeyCode::KeyP,
+        "key.keyboard.q" => KeyCode::KeyQ,
+        "key.keyboard.r" => KeyCode::KeyR,
+        "key.keyboard.s" => KeyCode::KeyS,
+        "key.keyboard.t" => KeyCode::KeyT,
+        "key.keyboard.u" => KeyCode::KeyU,
+        "key.keyboard.v" => KeyCode::KeyV,
+        "key.keyboard.w" => KeyCode::KeyW,
+        "key.keyboard.x" => KeyCode::KeyX,
+        "key.keyboard.y" => KeyCode::KeyY,
+        "key.keyboard.z" => KeyCode::KeyZ,
+        "key.keyboard.space" => KeyCode::Space,
+        "key.keyboard.left.shift" => KeyCode::ShiftLeft,
+        "key.keyboard.right.shift" => KeyCode::ShiftRight,
+        "key.keyboard.left.control" => KeyCode::ControlLeft,
+        "key.keyboard.right.control" => KeyCode::ControlRight,
+        "key.keyboard.left.alt" => KeyCode::AltLeft,
+        "key.keyboard.right.alt" => KeyCode::AltRight,
+        "key.keyboard.tab" => KeyCode::Tab,
+        "key.keyboard.f1" => KeyCode::F1,
+        "key.keyboard.f2" => KeyCode::F2,
+        "key.keyboard.f3" => KeyCode::F3,
+        "key.keyboard.f4" => KeyCode::F4,
+        "key.keyboard.f5" => KeyCode::F5,
+        "key.keyboard.f6" => KeyCode::F6,
+        "key.keyboard.f7" => KeyCode::F7,
+        "key.keyboard.f8" => KeyCode::F8,
+        "key.keyboard.f9" => KeyCode::F9,
+        "key.keyboard.f10" => KeyCode::F10,
+        "key.keyboard.f11" => KeyCode::F11,
+        "key.keyboard.f12" => KeyCode::F12,
+        _ => return None,
+    })
+}
+
 impl VoxelApp {
+    fn is_action_pressed(&self, action: KeyAction) -> bool {
+        mc_name_to_keycode(self.menu.options.keybinds.get(action))
+            .is_some_and(|kc| self.pressed_keys.contains(&kc))
+    }
+
+    fn matches_action(&self, code: KeyCode, action: KeyAction) -> bool {
+        mc_name_to_keycode(self.menu.options.keybinds.get(action)) == Some(code)
+    }
+
+    fn apply_options_live(&mut self) {
+        self.camera.fov_y_rad = self.menu.options.fov_deg.to_radians();
+        if let Some(r) = &mut self.renderer {
+            r.set_vsync(self.menu.options.vsync);
+            r.hud_mut().f3.render_distance = self.menu.options.render_distance;
+            r.hud_mut().f3.fov_deg = self.menu.options.fov_deg;
+            r.hud_mut().f3.vsync = self.menu.options.vsync;
+            r.hud_mut().f3.max_fps = self.menu.options.max_fps;
+            r.hud_mut().f3.gui_scale = self.menu.options.gui_scale;
+        }
+    }
+
+    fn trigger_server_pings(&mut self) {
+        let mut req = Vec::with_capacity(self.menu.servers.len());
+        for (idx, s) in self.menu.servers.iter_mut().enumerate() {
+            s.ping = ServerPingState::Pinging;
+            req.push((idx, s.address.clone()));
+        }
+        if let Some(b) = &self.bridge {
+            let _ = b.action_tx.send(ClientWindowAction::PingServerList(req));
+        }
+    }
+
+    fn handle_menu_action(&mut self, event_loop: &ActiveEventLoop, action: MenuHitAction) {
+        self.menu.error_message.clear();
+        match action {
+            MenuHitAction::OpenSingleplayer => {
+                self.menu.screen = AppScreen::Singleplayer;
+                if self.menu.selected_world.is_none() && !self.menu.worlds.is_empty() {
+                    self.menu.selected_world = Some(0);
+                }
+            }
+            MenuHitAction::OpenMultiplayer => {
+                self.menu.screen = AppScreen::Multiplayer;
+                if self.menu.selected_server.is_none() && !self.menu.servers.is_empty() {
+                    self.menu.selected_server = Some(0);
+                }
+                self.trigger_server_pings();
+            }
+            MenuHitAction::OpenOptionsFromTitle => {
+                self.menu.rebinding_action = None;
+                self.menu.screen = AppScreen::Options {
+                    return_to_game: false,
+                    tab: OptionsTab::Video,
+                };
+            }
+            MenuHitAction::QuitGame | MenuHitAction::PauseQuit => {
+                event_loop.exit();
+                return;
+            }
+            MenuHitAction::BackToTitle => {
+                self.menu.screen = AppScreen::Title;
+            }
+            MenuHitAction::SelectWorld(idx) => {
+                if idx < self.menu.worlds.len() {
+                    self.menu.selected_world = Some(idx);
+                }
+            }
+            MenuHitAction::PlaySelectedWorld => {
+                if let Some(idx) = self.menu.selected_world
+                    && let Some(world) = self.menu.worlds.get(idx).cloned()
+                {
+                    self.menu.status_message =
+                        format!("STARTING LOCAL SERVER FOR '{}'...", world.display_name);
+                    self.menu.screen = AppScreen::Connecting;
+                    if let Some(b) = &self.bridge {
+                        let _ = b
+                            .action_tx
+                            .send(ClientWindowAction::LaunchSingleplayer { world });
+                    }
+                }
+            }
+            MenuHitAction::OpenCreateWorld => {
+                self.menu.input_primary = "New World".into();
+                self.menu.input_secondary.clear();
+                self.menu.active_field = 0;
+                self.menu.screen = AppScreen::CreateWorld;
+            }
+            MenuHitAction::DeleteSelectedWorld => {
+                if let Some(idx) = self.menu.selected_world
+                    && idx < self.menu.worlds.len()
+                {
+                    let removed = self.menu.worlds.remove(idx);
+                    self.menu.selected_world = if self.menu.worlds.is_empty() {
+                        None
+                    } else {
+                        Some(idx.min(self.menu.worlds.len() - 1))
+                    };
+                    if let Some(b) = &self.bridge {
+                        let _ = b
+                            .action_tx
+                            .send(ClientWindowAction::DeleteSingleplayerWorld {
+                                folder_name: removed.folder_name,
+                            });
+                    }
+                }
+            }
+            MenuHitAction::FocusField(f) => {
+                self.menu.active_field = f;
+            }
+            MenuHitAction::ToggleCreateGamemode => {
+                self.menu.create_gamemode = 1 - self.menu.create_gamemode;
+            }
+            MenuHitAction::CycleCreateDifficulty => {
+                self.menu.create_difficulty = (self.menu.create_difficulty + 1) % 4;
+            }
+            MenuHitAction::ConfirmCreateWorld => {
+                let name = if self.menu.input_primary.trim().is_empty() {
+                    "New World".to_string()
+                } else {
+                    self.menu.input_primary.trim().to_string()
+                };
+                let seed = self.menu.input_secondary.trim().to_string();
+                let gamemode = self.menu.gamemode_str().to_string();
+                let difficulty = self.menu.difficulty_str().to_string();
+                self.menu.status_message = format!("CREATING & LAUNCHING '{}'...", name);
+                self.menu.screen = AppScreen::Connecting;
+                if let Some(b) = &self.bridge {
+                    let _ = b.action_tx.send(ClientWindowAction::CreateAndLaunchWorld {
+                        name,
+                        seed,
+                        gamemode,
+                        difficulty,
+                    });
+                }
+            }
+            MenuHitAction::CancelCreateWorld => {
+                self.menu.screen = AppScreen::Singleplayer;
+            }
+            MenuHitAction::SelectServer(idx) => {
+                if idx < self.menu.servers.len() {
+                    self.menu.selected_server = Some(idx);
+                }
+            }
+            MenuHitAction::JoinSelectedServer => {
+                if let Some(idx) = self.menu.selected_server
+                    && let Some(srv) = self.menu.servers.get(idx)
+                {
+                    let address = srv.address.clone();
+                    self.menu.status_message = format!("CONNECTING TO {address}...");
+                    self.menu.screen = AppScreen::Connecting;
+                    if let Some(b) = &self.bridge {
+                        let _ = b
+                            .action_tx
+                            .send(ClientWindowAction::ConnectMultiplayer { address });
+                    }
+                }
+            }
+            MenuHitAction::OpenDirectConnect => {
+                self.menu.input_primary = "127.0.0.1:25565".into();
+                self.menu.active_field = 0;
+                self.menu.screen = AppScreen::DirectConnect;
+            }
+            MenuHitAction::OpenAddServer => {
+                self.menu.input_primary = "Minecraft Server".into();
+                self.menu.input_secondary = "127.0.0.1:25565".into();
+                self.menu.active_field = 0;
+                self.menu.screen = AppScreen::AddServer { editing_idx: None };
+            }
+            MenuHitAction::OpenEditServer => {
+                if let Some(idx) = self.menu.selected_server
+                    && let Some(srv) = self.menu.servers.get(idx)
+                {
+                    self.menu.input_primary = srv.name.clone();
+                    self.menu.input_secondary = srv.address.clone();
+                    self.menu.active_field = 0;
+                    self.menu.screen = AppScreen::AddServer {
+                        editing_idx: Some(idx),
+                    };
+                }
+            }
+            MenuHitAction::DeleteSelectedServer => {
+                if let Some(idx) = self.menu.selected_server
+                    && idx < self.menu.servers.len()
+                {
+                    self.menu.servers.remove(idx);
+                    self.menu.selected_server = if self.menu.servers.is_empty() {
+                        None
+                    } else {
+                        Some(idx.min(self.menu.servers.len() - 1))
+                    };
+                    if let Some(b) = &self.bridge {
+                        let _ = b.action_tx.send(ClientWindowAction::SaveServerList(
+                            self.menu.servers.clone(),
+                        ));
+                    }
+                }
+            }
+            MenuHitAction::RefreshServers => {
+                self.trigger_server_pings();
+            }
+            MenuHitAction::ConfirmSaveServer => {
+                let name = if self.menu.input_primary.trim().is_empty() {
+                    "Minecraft Server".to_string()
+                } else {
+                    self.menu.input_primary.trim().to_string()
+                };
+                let addr = self.menu.input_secondary.trim().to_string();
+                if addr.is_empty() {
+                    self.menu.error_message = "SERVER ADDRESS CANNOT BE EMPTY".into();
+                } else {
+                    if let AppScreen::AddServer {
+                        editing_idx: Some(idx),
+                    } = self.menu.screen
+                        && idx < self.menu.servers.len()
+                    {
+                        self.menu.servers[idx] = ServerListEntry::new(name, addr);
+                        self.menu.selected_server = Some(idx);
+                    } else {
+                        self.menu.servers.push(ServerListEntry::new(name, addr));
+                        self.menu.selected_server = Some(self.menu.servers.len() - 1);
+                    }
+                    if let Some(b) = &self.bridge {
+                        let _ = b.action_tx.send(ClientWindowAction::SaveServerList(
+                            self.menu.servers.clone(),
+                        ));
+                    }
+                    self.menu.screen = AppScreen::Multiplayer;
+                    self.trigger_server_pings();
+                }
+            }
+            MenuHitAction::CancelAddServer | MenuHitAction::CancelDirectConnect => {
+                self.menu.screen = AppScreen::Multiplayer;
+            }
+            MenuHitAction::ConfirmDirectConnect => {
+                let address = self.menu.input_primary.trim().to_string();
+                if address.is_empty() {
+                    self.menu.error_message = "ENTER A SERVER ADDRESS".into();
+                } else {
+                    self.menu.status_message = format!("CONNECTING TO {address}...");
+                    self.menu.screen = AppScreen::Connecting;
+                    if let Some(b) = &self.bridge {
+                        let _ = b
+                            .action_tx
+                            .send(ClientWindowAction::ConnectMultiplayer { address });
+                    }
+                }
+            }
+            MenuHitAction::SelectOptionsTab(tab) => {
+                if let AppScreen::Options { return_to_game, .. } = self.menu.screen {
+                    self.menu.rebinding_action = None;
+                    self.menu.screen = AppScreen::Options {
+                        return_to_game,
+                        tab,
+                    };
+                }
+            }
+            MenuHitAction::AdjustRenderDistance(delta) => {
+                let cur = i16::from(self.menu.options.render_distance) + i16::from(delta);
+                self.menu.options.render_distance = cur.clamp(2, 32) as u8;
+                self.apply_options_live();
+            }
+            MenuHitAction::AdjustFov(delta) => {
+                self.menu.options.fov_deg =
+                    (self.menu.options.fov_deg + f32::from(delta)).clamp(50.0, 110.0);
+                self.apply_options_live();
+            }
+            MenuHitAction::CycleGuiScale => {
+                self.menu.options.gui_scale = (self.menu.options.gui_scale % 4) + 1;
+                self.apply_options_live();
+            }
+            MenuHitAction::ToggleVsync => {
+                self.menu.options.vsync = !self.menu.options.vsync;
+                self.apply_options_live();
+            }
+            MenuHitAction::CycleMaxFps => {
+                self.menu.options.cycle_max_fps(true);
+                self.apply_options_live();
+            }
+            MenuHitAction::AdjustAudioSlider(idx, delta) => {
+                self.menu
+                    .options
+                    .audio
+                    .adjust_slider(idx, f32::from(delta) * 0.10);
+            }
+            MenuHitAction::AdjustMouseSensitivity(delta) => {
+                let next = self.menu.options.mouse_sensitivity + f32::from(delta) * 0.10;
+                self.menu.options.mouse_sensitivity = (next * 20.0).round().clamp(2.0, 40.0) / 20.0;
+            }
+            MenuHitAction::StartRebindKey(key_action) => {
+                self.menu.rebinding_action = Some(key_action);
+            }
+            MenuHitAction::ResetKeybinds => {
+                self.menu.options.keybinds = ground_ui::KeyBindings::default();
+                self.menu.rebinding_action = None;
+            }
+            MenuHitAction::OptionsDone => {
+                self.menu.rebinding_action = None;
+                self.apply_options_live();
+                if let Some(b) = &self.bridge {
+                    let _ = b.action_tx.send(ClientWindowAction::SaveOptions(Box::new(
+                        self.menu.options.clone(),
+                    )));
+                }
+                let ret_game = matches!(
+                    self.menu.screen,
+                    AppScreen::Options {
+                        return_to_game: true,
+                        ..
+                    }
+                );
+                if ret_game {
+                    self.menu.screen = AppScreen::InGame;
+                    self.paused = true;
+                    if let Some(r) = &mut self.renderer {
+                        r.hud_mut().paused = true;
+                        r.rebuild_hud();
+                    }
+                } else {
+                    self.menu.screen = AppScreen::Title;
+                }
+            }
+            MenuHitAction::CancelConnecting => {
+                if let Some(b) = &self.bridge {
+                    let _ = b.action_tx.send(ClientWindowAction::DisconnectToMenu);
+                }
+                self.menu.screen = AppScreen::Title;
+            }
+            MenuHitAction::PauseResume => {
+                self.paused = false;
+                self.set_cursor_locked(true);
+                if let Some(r) = &mut self.renderer {
+                    r.hud_mut().paused = false;
+                    r.rebuild_hud();
+                }
+            }
+            MenuHitAction::PauseOptions => {
+                self.menu.rebinding_action = None;
+                self.menu.screen = AppScreen::Options {
+                    return_to_game: true,
+                    tab: OptionsTab::Video,
+                };
+            }
+            MenuHitAction::PauseToggleMode => {
+                self.survival_physics = !self.survival_physics;
+                if let Some(r) = &mut self.renderer {
+                    r.hud_mut().survival_physics = self.survival_physics;
+                    r.rebuild_hud();
+                }
+            }
+            MenuHitAction::PauseDisconnectToTitle => {
+                self.paused = false;
+                self.inventory_open = false;
+                self.chat_open = false;
+                self.set_cursor_locked(false);
+                if let Some(b) = &self.bridge {
+                    let _ = b.action_tx.send(ClientWindowAction::DisconnectToMenu);
+                }
+                self.menu.screen = AppScreen::Title;
+            }
+        }
+        if self.menu.screen != AppScreen::InGame
+            && let Some(r) = &mut self.renderer
+        {
+            r.rebuild_menu_ui(&self.menu);
+        }
+    }
+
     fn set_cursor_locked(&mut self, lock: bool) {
         if let Some(win) = &self.window {
             if lock {
@@ -2832,6 +3474,23 @@ impl ApplicationHandler for VoxelApp {
         self.camera = cfg.camera;
         self.bridge = cfg.bridge;
         self.survival_physics = cfg.initial_survival;
+        self.menu = MenuState {
+            screen: cfg.initial_screen,
+            options: cfg.initial_options,
+            servers: cfg.initial_servers,
+            selected_server: None,
+            worlds: cfg.initial_worlds,
+            selected_world: None,
+            singleplayer_server_found: cfg.singleplayer_server_found,
+            ..Default::default()
+        };
+        if !self.menu.servers.is_empty() {
+            self.menu.selected_server = Some(0);
+        }
+        if !self.menu.worlds.is_empty() {
+            self.menu.selected_world = Some(0);
+        }
+        let server_label = cfg.server_label;
 
         let attrs = Window::default_attributes()
             .with_title(self.base_title.clone())
@@ -2854,10 +3513,19 @@ impl ApplicationHandler for VoxelApp {
                     cfg.initial_survival,
                     cfg.initial_chunks,
                 )) {
-                    Ok(renderer) => {
+                    Ok(mut renderer) => {
+                        renderer.hud_mut().f3.server_label = server_label;
                         self.window = Some(win);
                         self.renderer = Some(renderer);
-                        self.set_cursor_locked(true);
+                        self.apply_options_live();
+                        if self.menu.screen == AppScreen::InGame {
+                            self.set_cursor_locked(true);
+                        } else {
+                            self.set_cursor_locked(false);
+                            if let Some(r) = &mut self.renderer {
+                                r.rebuild_menu_ui(&self.menu);
+                            }
+                        }
                         self.last_frame = Instant::now();
                     }
                     Err(err) => {
@@ -2879,13 +3547,14 @@ impl ApplicationHandler for VoxelApp {
         _device_id: DeviceId,
         event: DeviceEvent,
     ) {
-        if !self.paused
+        if self.menu.screen == AppScreen::InGame
+            && !self.paused
             && !self.inventory_open
             && !self.chat_open
             && self.cursor_locked
             && let DeviceEvent::MouseMotion { delta: (dx, dy) } = event
         {
-            let sens = 0.0024_f32;
+            let sens = self.menu.options.mouse_rad_per_px();
             self.camera.yaw_rad += (dx as f32) * sens;
             self.camera.pitch_rad = (self.camera.pitch_rad - (dy as f32) * sens).clamp(-1.54, 1.54);
         }
@@ -2903,11 +3572,18 @@ impl ApplicationHandler for VoxelApp {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                let cx = position.x as f32;
+                let cy = position.y as f32;
+                self.menu.cursor_px = [cx, cy];
+                if self.menu.screen != AppScreen::InGame {
+                    if let Some(r) = &mut self.renderer {
+                        r.rebuild_menu_ui(&self.menu);
+                    }
+                    return;
+                }
                 if let Some(r) = &mut self.renderer
                     && r.hud_model.container.open
                 {
-                    let cx = position.x as f32;
-                    let cy = position.y as f32;
                     r.hud_model.container.cursor_px = [cx, cy];
                     let sw = r.config.width.max(1) as f32;
                     let sh = r.config.height.max(1) as f32;
@@ -2974,6 +3650,33 @@ impl ApplicationHandler for VoxelApp {
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                if self.menu.screen != AppScreen::InGame {
+                    if state == ElementState::Pressed
+                        && button == MouseButton::Left
+                        && let Some(r) = &self.renderer
+                    {
+                        let sw = r.config.width.max(1) as f32;
+                        let sh = r.config.height.max(1) as f32;
+                        if let Some(action) = hit_test_menu(sw, sh, &self.menu, self.menu.cursor_px)
+                        {
+                            self.handle_menu_action(event_loop, action);
+                        }
+                    }
+                    return;
+                }
+                if self.paused {
+                    if state == ElementState::Pressed
+                        && button == MouseButton::Left
+                        && let Some(r) = &self.renderer
+                    {
+                        let sw = r.config.width.max(1) as f32;
+                        let sh = r.config.height.max(1) as f32;
+                        if let Some(action) = hit_test_pause_menu(sw, sh, self.menu.cursor_px) {
+                            self.handle_menu_action(event_loop, action);
+                        }
+                    }
+                    return;
+                }
                 if let Some(r) = &mut self.renderer
                     && r.hud_model.container.open
                 {
@@ -3220,6 +3923,136 @@ impl ApplicationHandler for VoxelApp {
                     },
                 ..
             } => {
+                if self.menu.screen != AppScreen::InGame {
+                    if state == ElementState::Pressed {
+                        if let Some(rebind) = self.menu.rebinding_action {
+                            if code == KeyCode::Escape {
+                                self.menu.rebinding_action = None;
+                            } else if let Some(mc_key) = keycode_to_mc_name(code) {
+                                self.menu.options.keybinds.set(rebind, mc_key.into());
+                                self.menu.rebinding_action = None;
+                            }
+                            if let Some(r) = &mut self.renderer {
+                                r.rebuild_menu_ui(&self.menu);
+                            }
+                            return;
+                        }
+                        let is_text_screen = matches!(
+                            self.menu.screen,
+                            AppScreen::CreateWorld
+                                | AppScreen::AddServer { .. }
+                                | AppScreen::DirectConnect
+                        );
+                        if is_text_screen {
+                            match code {
+                                KeyCode::Escape => match self.menu.screen {
+                                    AppScreen::CreateWorld => {
+                                        self.handle_menu_action(
+                                            event_loop,
+                                            MenuHitAction::CancelCreateWorld,
+                                        );
+                                    }
+                                    AppScreen::AddServer { .. } => {
+                                        self.handle_menu_action(
+                                            event_loop,
+                                            MenuHitAction::CancelAddServer,
+                                        );
+                                    }
+                                    AppScreen::DirectConnect => {
+                                        self.handle_menu_action(
+                                            event_loop,
+                                            MenuHitAction::CancelDirectConnect,
+                                        );
+                                    }
+                                    _ => {}
+                                },
+                                KeyCode::Tab => {
+                                    self.menu.active_field = 1 - self.menu.active_field;
+                                    if let Some(r) = &mut self.renderer {
+                                        r.rebuild_menu_ui(&self.menu);
+                                    }
+                                }
+                                KeyCode::Enter | KeyCode::NumpadEnter => match self.menu.screen {
+                                    AppScreen::CreateWorld => {
+                                        self.handle_menu_action(
+                                            event_loop,
+                                            MenuHitAction::ConfirmCreateWorld,
+                                        );
+                                    }
+                                    AppScreen::AddServer { .. } => {
+                                        self.handle_menu_action(
+                                            event_loop,
+                                            MenuHitAction::ConfirmSaveServer,
+                                        );
+                                    }
+                                    AppScreen::DirectConnect => {
+                                        self.handle_menu_action(
+                                            event_loop,
+                                            MenuHitAction::ConfirmDirectConnect,
+                                        );
+                                    }
+                                    _ => {}
+                                },
+                                KeyCode::Backspace => {
+                                    let target = if self.menu.active_field == 0
+                                        || self.menu.screen == AppScreen::DirectConnect
+                                    {
+                                        &mut self.menu.input_primary
+                                    } else {
+                                        &mut self.menu.input_secondary
+                                    };
+                                    target.pop();
+                                    if let Some(r) = &mut self.renderer {
+                                        r.rebuild_menu_ui(&self.menu);
+                                    }
+                                }
+                                _ => {
+                                    if let Some(txt) = text.as_deref() {
+                                        let target = if self.menu.active_field == 0
+                                            || self.menu.screen == AppScreen::DirectConnect
+                                        {
+                                            &mut self.menu.input_primary
+                                        } else {
+                                            &mut self.menu.input_secondary
+                                        };
+                                        let mut changed = false;
+                                        for ch in txt.chars() {
+                                            if ch.is_ascii()
+                                                && !ch.is_ascii_control()
+                                                && target.len() < 48
+                                            {
+                                                target.push(ch);
+                                                changed = true;
+                                            }
+                                        }
+                                        if changed && let Some(r) = &mut self.renderer {
+                                            r.rebuild_menu_ui(&self.menu);
+                                        }
+                                    }
+                                }
+                            }
+                            return;
+                        }
+                        if code == KeyCode::Escape {
+                            match self.menu.screen {
+                                AppScreen::Options { .. } => {
+                                    self.handle_menu_action(event_loop, MenuHitAction::OptionsDone);
+                                }
+                                AppScreen::Singleplayer | AppScreen::Multiplayer => {
+                                    self.handle_menu_action(event_loop, MenuHitAction::BackToTitle);
+                                }
+                                AppScreen::Connecting => {
+                                    self.handle_menu_action(
+                                        event_loop,
+                                        MenuHitAction::CancelConnecting,
+                                    );
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    return;
+                }
                 if self.chat_open {
                     if state == ElementState::Pressed {
                         match code {
@@ -3467,6 +4300,17 @@ impl ApplicationHandler for VoxelApp {
                             event_loop.exit();
                             return;
                         }
+                        KeyCode::KeyO if self.paused => {
+                            self.handle_menu_action(event_loop, MenuHitAction::PauseOptions);
+                            return;
+                        }
+                        KeyCode::KeyM if self.paused => {
+                            self.handle_menu_action(
+                                event_loop,
+                                MenuHitAction::PauseDisconnectToTitle,
+                            );
+                            return;
+                        }
                         KeyCode::KeyQ => {
                             if let Some(r) = &self.renderer
                                 && r.hud_model.container.open
@@ -3507,6 +4351,21 @@ impl ApplicationHandler for VoxelApp {
                         KeyCode::KeyR => {
                             if let Some(b) = &self.bridge {
                                 let _ = b.action_tx.send(ClientWindowAction::Respawn);
+                            }
+                        }
+                        _ if self.matches_action(code, KeyAction::DebugScreen) => {
+                            self.f3_open = !self.f3_open;
+                            if let Some(r) = &mut self.renderer {
+                                r.hud_mut().f3_open = self.f3_open;
+                                r.rebuild_hud();
+                            }
+                        }
+                        _ if self.matches_action(code, KeyAction::TogglePerspective) => {
+                            self.third_person = !self.third_person;
+                            if !self.third_person
+                                && let Some(r) = &mut self.renderer
+                            {
+                                r.set_local_player_model(None);
                             }
                         }
                         _ => {}
@@ -3913,6 +4772,110 @@ impl ApplicationHandler for VoxelApp {
                                     );
                                 }
                             }
+                            RenderSceneUpdate::MenuServerPing { index, ping } => {
+                                if let Some(srv) = self.menu.servers.get_mut(index) {
+                                    srv.ping = ping;
+                                    if self.menu.screen == AppScreen::Multiplayer
+                                        && let Some(r) = &mut self.renderer
+                                    {
+                                        r.rebuild_menu_ui(&self.menu);
+                                    }
+                                }
+                            }
+                            RenderSceneUpdate::MenuWorldsUpdated(worlds) => {
+                                self.menu.worlds = worlds;
+                                if self.menu.worlds.is_empty() {
+                                    self.menu.selected_world = None;
+                                } else if self
+                                    .menu
+                                    .selected_world
+                                    .is_none_or(|i| i >= self.menu.worlds.len())
+                                {
+                                    self.menu.selected_world = Some(0);
+                                }
+                                if self.menu.screen == AppScreen::Singleplayer
+                                    && let Some(r) = &mut self.renderer
+                                {
+                                    r.rebuild_menu_ui(&self.menu);
+                                }
+                            }
+                            RenderSceneUpdate::MenuConnectionStatus(msg) => {
+                                self.menu.status_message = msg;
+                                self.menu.error_message.clear();
+                                if self.menu.screen == AppScreen::Connecting
+                                    && let Some(r) = &mut self.renderer
+                                {
+                                    r.rebuild_menu_ui(&self.menu);
+                                }
+                            }
+                            RenderSceneUpdate::MenuConnectionError(err) => {
+                                self.menu.error_message = err;
+                                if self.menu.screen != AppScreen::InGame
+                                    && let Some(r) = &mut self.renderer
+                                {
+                                    r.rebuild_menu_ui(&self.menu);
+                                }
+                            }
+                            RenderSceneUpdate::EnterWorld(payload) => {
+                                self.camera = payload.camera.clone();
+                                if let Some(win) = &self.window {
+                                    let s = win.inner_size();
+                                    self.camera.aspect =
+                                        s.width.max(1) as f32 / s.height.max(1) as f32;
+                                }
+                                self.survival_physics = payload.initial_survival;
+                                self.paused = false;
+                                self.inventory_open = false;
+                                self.chat_open = false;
+                                self.menu.screen = AppScreen::InGame;
+                                self.menu.error_message.clear();
+                                self.menu.status_message.clear();
+                                self.camera.fov_y_rad = self.menu.options.fov_deg.to_radians();
+                                if let Some(r) = &mut self.renderer {
+                                    r.set_vsync(self.menu.options.vsync);
+                                    r.hud_mut().f3.render_distance =
+                                        self.menu.options.render_distance;
+                                    r.hud_mut().f3.fov_deg = self.menu.options.fov_deg;
+                                    r.hud_mut().f3.vsync = self.menu.options.vsync;
+                                    r.hud_mut().f3.max_fps = self.menu.options.max_fps;
+                                    r.hud_mut().f3.gui_scale = self.menu.options.gui_scale;
+                                    r.enter_world_session(&payload);
+                                }
+                                lock_cursor = true;
+                                hud_dirty = true;
+                            }
+                            RenderSceneUpdate::DisconnectedToMenu(reason) => {
+                                self.paused = false;
+                                self.inventory_open = false;
+                                self.chat_open = false;
+                                self.menu.screen = AppScreen::Title;
+                                self.menu.error_message = reason;
+                                unlock_cursor = true;
+                                if let Some(r) = &mut self.renderer {
+                                    r.rebuild_menu_ui(&self.menu);
+                                }
+                            }
+                            RenderSceneUpdate::F3WorldInfo {
+                                sky_light,
+                                block_light,
+                                biome_name,
+                                targeted_block,
+                                targeted_block_name,
+                                targeted_block_props,
+                            } => {
+                                if let Some(r) = &mut self.renderer {
+                                    let f3 = &mut r.hud_mut().f3;
+                                    f3.sky_light = sky_light;
+                                    f3.block_light = block_light;
+                                    f3.biome_name = biome_name;
+                                    f3.targeted_block = targeted_block;
+                                    f3.targeted_block_name = targeted_block_name;
+                                    f3.targeted_block_props = targeted_block_props;
+                                    if self.f3_open {
+                                        hud_dirty = true;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -3941,6 +4904,30 @@ impl ApplicationHandler for VoxelApp {
                     hud_dirty = true;
                 }
 
+                if self.menu.screen != AppScreen::InGame {
+                    if unlock_cursor {
+                        self.set_cursor_locked(false);
+                    }
+                    self.menu.anim_time += dt;
+                    if let Some(r) = &mut self.renderer {
+                        r.rebuild_menu_ui(&self.menu);
+                        match r.render_menu_only() {
+                            Ok(()) => {}
+                            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                                if let Some(w) = &self.window {
+                                    r.resize(w.inner_size());
+                                }
+                            }
+                            Err(wgpu::SurfaceError::OutOfMemory) => event_loop.exit(),
+                            Err(err) => tracing::warn!(?err, "wgpu menu surface error"),
+                        }
+                    }
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                    return;
+                }
+
                 let container_open = self
                     .renderer
                     .as_ref()
@@ -3961,17 +4948,16 @@ impl ApplicationHandler for VoxelApp {
                             (self.camera.pitch_rad - turn_speed * dt).max(-1.54);
                     }
 
-                    let sneak =
-                        self.survival_physics && self.pressed_keys.contains(&KeyCode::ShiftLeft);
-                    let sprint = !sneak && self.pressed_keys.contains(&KeyCode::ControlLeft);
+                    let sneak = self.survival_physics && self.is_action_pressed(KeyAction::Sneak);
+                    let sprint = !sneak && self.is_action_pressed(KeyAction::Sprint);
                     let fwd_xz = self.camera.forward_xz();
                     let right_xz = self.camera.right_xz();
                     let mut move_xz = Vec3::ZERO;
-                    let key_w = self.pressed_keys.contains(&KeyCode::KeyW);
-                    let key_s = self.pressed_keys.contains(&KeyCode::KeyS);
-                    let key_a = self.pressed_keys.contains(&KeyCode::KeyA);
-                    let key_d = self.pressed_keys.contains(&KeyCode::KeyD);
-                    let key_jump = self.pressed_keys.contains(&KeyCode::Space);
+                    let key_w = self.is_action_pressed(KeyAction::Forward);
+                    let key_s = self.is_action_pressed(KeyAction::Back);
+                    let key_a = self.is_action_pressed(KeyAction::Left);
+                    let key_d = self.is_action_pressed(KeyAction::Right);
+                    let key_jump = self.is_action_pressed(KeyAction::Jump);
                     if key_w {
                         move_xz += fwd_xz;
                     }
@@ -4097,7 +5083,12 @@ impl ApplicationHandler for VoxelApp {
                 }
 
                 if hud_dirty && let Some(r) = &mut self.renderer {
+                    let (vis, tot, _, _) = r.draw_stats();
                     r.hud_mut().camera_pos = self.camera.position.to_array();
+                    r.hud_mut().f3.yaw_deg = 90.0 - self.camera.yaw_rad.to_degrees();
+                    r.hud_mut().f3.pitch_deg = -self.camera.pitch_rad.to_degrees();
+                    r.hud_mut().f3.rendered_sections = vis;
+                    r.hud_mut().f3.total_sections = tot;
                     r.rebuild_hud();
                 }
 
@@ -4130,6 +5121,16 @@ impl ApplicationHandler for VoxelApp {
                     }
                 }
 
+                if !self.menu.options.vsync && self.menu.options.max_fps < 260 {
+                    let target = std::time::Duration::from_secs_f64(
+                        1.0 / f64::from(self.menu.options.max_fps),
+                    );
+                    let spent = self.last_frame.elapsed();
+                    if spent < target {
+                        std::thread::sleep(target - spent);
+                    }
+                }
+
                 if let Some(w) = &self.window {
                     w.request_redraw();
                 }
@@ -4150,6 +5151,8 @@ pub fn run_voxel_window(launch: WindowLaunchConfig) -> Result<()> {
         camera: VoxelCamera::default(),
         window: None,
         renderer: None,
+        menu: MenuState::default(),
+        f3_open: false,
         pressed_keys: HashSet::new(),
         lmb_held: false,
         drag_button: None,

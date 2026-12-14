@@ -1,5 +1,10 @@
+pub mod local_server;
 pub mod session;
 
+use crate::local_server::{
+    LocalServerProcess, create_singleplayer_world, delete_singleplayer_world,
+    find_local_server_binary, scan_singleplayer_worlds,
+};
 use crate::session::{RedactedToken, SessionConfig};
 use anyhow::{Context, Result, bail};
 use clap::Parser;
@@ -21,9 +26,13 @@ use ground_protocol::config_play::{
 use ground_protocol::generated_packets;
 use ground_protocol::packets::ProfileProperty;
 use ground_render::{
-    ClientWindowAction, Frustum, LiveRenderBridge, RemoteEntityVisual, RenderSceneUpdate,
-    VoxelCamera, WindowLaunchConfig, WorldSectionMesh, build_frustum_culled_indirect_cmds,
-    pack_mega_mesh_batch, run_voxel_window,
+    ClientWindowAction, EnterWorldPayload, Frustum, LiveRenderBridge, RemoteEntityVisual,
+    RenderSceneUpdate, VoxelCamera, WindowLaunchConfig, WorldSectionMesh,
+    build_frustum_culled_indirect_cmds, pack_mega_mesh_batch, run_voxel_window,
+};
+use ground_ui::{
+    AppScreen, ClientOptions, ServerListEntry, ServerPingState, parse_server_list,
+    serialize_server_list,
 };
 use ground_world::assets::LocalMojangAssets;
 use ground_world::block_models::BlockModelRegistry;
@@ -87,6 +96,121 @@ struct Cli {
     /// Path to local Mojang assets directory downloaded from Mojang's official CDN
     #[arg(long, default_value = "./assets")]
     assets_dir: PathBuf,
+
+    /// Directory storing `options.txt`, `servers.dat`, and Singleplayer `worlds/`
+    #[arg(long, default_value = ".")]
+    game_dir: PathBuf,
+
+    /// Optional path to a locally installed `solara-sky` server binary for Singleplayer mode
+    #[arg(long)]
+    server_bin: Option<PathBuf>,
+
+    /// Explicitly open the Title Screen menu
+    #[arg(long)]
+    menu: bool,
+}
+
+fn load_options(game_dir: &std::path::Path) -> ClientOptions {
+    let path = game_dir.join("options.txt");
+    match std::fs::read_to_string(&path) {
+        Ok(raw) => ClientOptions::parse_options_txt(&raw),
+        Err(_) => ClientOptions::default(),
+    }
+}
+
+fn save_options(game_dir: &std::path::Path, opts: &ClientOptions) {
+    let _ = std::fs::create_dir_all(game_dir);
+    let _ = std::fs::write(game_dir.join("options.txt"), opts.to_options_txt());
+}
+
+fn apply_audio_options(sfx: &mut SoundTriggerQueue, opts: &ClientOptions) {
+    let v = sfx.volumes_mut();
+    v.set(AudioCategory::Master, opts.audio.master);
+    v.set(AudioCategory::Music, opts.audio.music);
+    v.set(AudioCategory::Records, opts.audio.records);
+    v.set(AudioCategory::Weather, opts.audio.weather);
+    v.set(AudioCategory::Blocks, opts.audio.blocks);
+    v.set(AudioCategory::Hostile, opts.audio.hostile);
+    v.set(AudioCategory::Neutral, opts.audio.neutral);
+    v.set(AudioCategory::Players, opts.audio.players);
+    v.set(AudioCategory::Ambient, opts.audio.ambient);
+    v.set(AudioCategory::Voice, opts.audio.voice);
+    v.set(AudioCategory::Ui, opts.audio.ui);
+}
+
+fn load_servers(game_dir: &std::path::Path) -> Vec<ServerListEntry> {
+    let path = game_dir.join("servers.dat");
+    if let Ok(raw) = std::fs::read_to_string(&path) {
+        let parsed = parse_server_list(&raw);
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+    vec![ServerListEntry::new("Local Solara-Sky", "127.0.0.1:25565")]
+}
+
+fn save_servers(game_dir: &std::path::Path, servers: &[ServerListEntry]) {
+    let _ = std::fs::create_dir_all(game_dir);
+    let _ = std::fs::write(game_dir.join("servers.dat"), serialize_server_list(servers));
+}
+
+fn spawn_async_server_pings(
+    scene_tx: mpsc::Sender<RenderSceneUpdate>,
+    targets: Vec<(usize, String)>,
+) {
+    for (index, addr) in targets {
+        let tx = scene_tx.clone();
+        tokio::spawn(async move {
+            let ping = match parse_host_port(&addr) {
+                Ok((host, port)) => {
+                    match tokio::time::timeout(
+                        std::time::Duration::from_secs(3),
+                        ping_server(host, port),
+                    )
+                    .await
+                    {
+                        Ok(Ok((status, rtt))) => ServerPingState::Online {
+                            motd: status.description.as_plain_text(),
+                            players_online: status.players.online as i32,
+                            players_max: status.players.max as i32,
+                            latency_ms: rtt.as_millis() as u64,
+                            protocol: status.version.protocol,
+                        },
+                        Ok(Err(e)) => ServerPingState::Offline(e.to_string()),
+                        Err(_) => ServerPingState::Offline("TIMEOUT".into()),
+                    }
+                }
+                Err(e) => ServerPingState::Offline(e.to_string()),
+            };
+            let _ = tx.send(RenderSceneUpdate::MenuServerPing { index, ping });
+        });
+    }
+}
+
+fn build_f3_world_info(world_map: &ClientWorldMap, target: Option<[i32; 3]>) -> RenderSceneUpdate {
+    let (targeted_block_name, targeted_block_props) = if let Some([x, y, z]) = target {
+        let st = world_map.get_block(x, y, z);
+        let name = ground_world::generated_blocks::block_by_state_id(st)
+            .map(|b| format!("minecraft:{}", b.name))
+            .unwrap_or_default();
+        let mut props_buf = [("", ""); 16];
+        let n = ground_world::generated_blocks::state_properties_buf(st, &mut props_buf);
+        let props = props_buf[..n]
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        (name, props)
+    } else {
+        (String::new(), Vec::new())
+    };
+    RenderSceneUpdate::F3WorldInfo {
+        sky_light: 15,
+        block_light: 0,
+        biome_name: "minecraft:plains".into(),
+        targeted_block: target,
+        targeted_block_name,
+        targeted_block_props,
+    }
 }
 
 fn parse_host_port(addr: &str) -> Result<(&str, u16)> {
@@ -197,6 +321,8 @@ struct LiveBridgeInit {
     local_uuid: uuid::Uuid,
     spawn_feet: [f64; 3],
     assets_dir: PathBuf,
+    game_dir: PathBuf,
+    initial_options: ClientOptions,
 }
 
 struct WireSoundDispatch {
@@ -319,6 +445,8 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
         local_uuid,
         spawn_feet,
         assets_dir,
+        game_dir,
+        initial_options,
     } = init;
 
     let (scene_tx, scene_rx) = mpsc::channel::<RenderSceneUpdate>();
@@ -354,6 +482,8 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
             let mut mining_tracker = ClientMiningTracker::new();
             let local_assets = LocalMojangAssets::open(&assets_dir, None).ok();
             let mut sfx = SoundTriggerQueue::new(&assets_dir);
+            apply_audio_options(&mut sfx, &initial_options);
+            let mut last_f3_target: Option<[i32; 3]> = None;
             if let Some(assets) = &local_assets {
                 sfx.preload_from_asset_reader(&|k| assets.read_asset_bytes(k));
             }
@@ -457,6 +587,10 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                     let ray_hit = raycast_blocks(&world_map, effective_eye, look_dir, 6.0);
                                     let target = ray_hit.map(|h| [h.block_pos.0, h.block_pos.1, h.block_pos.2]);
                                     let _ = scene_tx.send(RenderSceneUpdate::TargetBlock(target));
+                                    if target != last_f3_target {
+                                        last_f3_target = target;
+                                        let _ = scene_tx.send(build_f3_world_info(&world_map, target));
+                                    }
 
                                     let entity_blocking = raycast_entity_target(&entities, effective_eye, look_dir, 3.8).is_some();
                                     let ray_mining = ray_hit.map(|h| {
@@ -670,6 +804,26 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                 Ok(ClientWindowAction::Respawn) => {
                                     let _ = conn.send_packet(c2s::CLIENT_COMMAND, &encode_perform_respawn()).await;
                                 }
+                                Ok(ClientWindowAction::SaveOptions(opts)) => {
+                                    save_options(&game_dir, &opts);
+                                    apply_audio_options(&mut sfx, &opts);
+                                }
+                                Ok(ClientWindowAction::SaveServerList(servers)) => {
+                                    save_servers(&game_dir, &servers);
+                                }
+                                Ok(ClientWindowAction::PingServerList(targets)) => {
+                                    spawn_async_server_pings(scene_tx.clone(), targets);
+                                }
+                                Ok(ClientWindowAction::DisconnectToMenu) => {
+                                    disconnected = true;
+                                    break;
+                                }
+                                Ok(
+                                    ClientWindowAction::ConnectMultiplayer { .. }
+                                    | ClientWindowAction::LaunchSingleplayer { .. }
+                                    | ClientWindowAction::CreateAndLaunchWorld { .. }
+                                    | ClientWindowAction::DeleteSingleplayerWorld { .. },
+                                ) => {}
                                 Err(mpsc::TryRecvError::Empty) => break,
                                 Err(mpsc::TryRecvError::Disconnected) => {
                                     disconnected = true;
@@ -2465,6 +2619,13 @@ async fn main() -> Result<()> {
             return Ok(());
         }
 
+        let initial_options = load_options(&cli.game_dir);
+        let initial_servers = load_servers(&cli.game_dir);
+        let worlds_dir = cli.game_dir.join("worlds");
+        let initial_worlds = scan_singleplayer_worlds(&worlds_dir);
+        let singleplayer_server_found =
+            find_local_server_binary(cli.server_bin.as_deref()).is_some();
+
         let bridge = spawn_live_network_bridge(
             conn,
             LiveBridgeInit {
@@ -2478,6 +2639,8 @@ async fn main() -> Result<()> {
                 local_uuid: finished.uuid,
                 spawn_feet: bootstrap.spawn.position,
                 assets_dir: cli.assets_dir.clone(),
+                game_dir: cli.game_dir.clone(),
+                initial_options: initial_options.clone(),
             },
         );
         return run_voxel_window(WindowLaunchConfig {
@@ -2498,10 +2661,464 @@ async fn main() -> Result<()> {
             initial_survival: bootstrap.join_info.game_mode == 0,
             initial_chunks: chunk_count,
             bridge: Some(bridge),
+            initial_screen: AppScreen::InGame,
+            initial_options,
+            initial_servers,
+            initial_worlds,
+            singleplayer_server_found,
+            server_label: target.clone(),
         });
     }
 
-    bail!(
-        "Usage: `solara-ground --ping <host:port>` or launch via Solara Launcher with `--connect <host:port>`."
-    )
+    // Default / `--menu` launch: open the full Title Screen (Singleplayer, Multiplayer, Options)
+    let initial_options = load_options(&cli.game_dir);
+    let initial_servers = load_servers(&cli.game_dir);
+    let worlds_dir = cli.game_dir.join("worlds");
+    let initial_worlds = scan_singleplayer_worlds(&worlds_dir);
+    let server_bin = find_local_server_binary(cli.server_bin.as_deref());
+    let singleplayer_server_found = server_bin.is_some();
+
+    let bridge = spawn_menu_supervisor(MenuSupervisorConfig {
+        assets_dir: cli.assets_dir.clone(),
+        game_dir: cli.game_dir.clone(),
+        model_registry,
+        server_bin,
+        username: cli.username.clone(),
+        uuid: cli.uuid,
+        access_token: cli.access_token.clone().map(RedactedToken::new),
+        initial_options: initial_options.clone(),
+    });
+
+    run_voxel_window(WindowLaunchConfig {
+        title: format!(
+            "Solara-Ground {} — Title Screen",
+            ground_protocol::MINECRAFT_VERSION
+        ),
+        atlas,
+        camera: VoxelCamera::default(),
+        sections: Vec::new(),
+        entities: Vec::new(),
+        initial_health: (20.0, 20),
+        initial_day_time: 1000,
+        initial_inventory: [(0, 0); 40],
+        initial_inventory_damage: [0; 40],
+        initial_xp: (0.0, 0, 0),
+        initial_survival: true,
+        initial_chunks: 0,
+        bridge: Some(bridge),
+        initial_screen: AppScreen::Title,
+        initial_options,
+        initial_servers,
+        initial_worlds,
+        singleplayer_server_found,
+        server_label: "MENU".into(),
+    })
+}
+
+struct MenuSupervisorConfig {
+    assets_dir: PathBuf,
+    game_dir: PathBuf,
+    model_registry: BlockModelRegistry,
+    server_bin: Option<PathBuf>,
+    username: Option<String>,
+    uuid: Option<Uuid>,
+    access_token: Option<RedactedToken>,
+    initial_options: ClientOptions,
+}
+
+async fn login_with_cfg(
+    host: &str,
+    port: u16,
+    cfg: &MenuSupervisorConfig,
+) -> Result<(ClientConnection, ground_protocol::packets::LoginFinishedS2c)> {
+    match (&cfg.username, cfg.uuid, &cfg.access_token) {
+        (Some(username), Some(uuid), Some(token)) => {
+            login_online(host, port, username, uuid, token.expose_secret())
+                .await
+                .map_err(anyhow::Error::from)
+        }
+        #[cfg(feature = "dev-offline")]
+        _ => {
+            let dev_name = cfg.username.as_deref().unwrap_or("SolaraDev");
+            ground_protocol::client::login_dev_offline(host, port, dev_name)
+                .await
+                .map_err(anyhow::Error::from)
+        }
+        #[cfg(not(feature = "dev-offline"))]
+        _ => bail!(
+            "Online-mode credentials (--username, --uuid, --access-token) are required to join servers"
+        ),
+    }
+}
+
+fn spawn_menu_supervisor(cfg: MenuSupervisorConfig) -> LiveRenderBridge {
+    let (scene_tx, scene_rx) = mpsc::channel::<RenderSceneUpdate>();
+    let (action_tx, action_rx) = mpsc::channel::<ClientWindowAction>();
+
+    std::thread::spawn(move || {
+        let Ok(rt) = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+        else {
+            return;
+        };
+
+        rt.block_on(async move {
+            let mut active_options = cfg.initial_options.clone();
+            let mut active_bridge: Option<LiveRenderBridge> = None;
+            let mut active_local_server: Option<LocalServerProcess> = None;
+            let worlds_dir = cfg.game_dir.join("worlds");
+            let mut tick = tokio::time::interval(std::time::Duration::from_millis(16));
+
+            loop {
+                tick.tick().await;
+
+                // Forward scene updates from an active live game session to the window
+                if let Some(live) = &active_bridge {
+                    let mut dropped = false;
+                    loop {
+                        match live.scene_rx.try_recv() {
+                            Ok(upd) => {
+                                if scene_tx.send(upd).is_err() {
+                                    return;
+                                }
+                            }
+                            Err(mpsc::TryRecvError::Empty) => break,
+                            Err(mpsc::TryRecvError::Disconnected) => {
+                                dropped = true;
+                                break;
+                            }
+                        }
+                    }
+                    if dropped {
+                        active_bridge = None;
+                        if let Some(mut srv) = active_local_server.take() {
+                            srv.shutdown();
+                        }
+                        let _ = scene_tx.send(RenderSceneUpdate::DisconnectedToMenu(
+                            "DISCONNECTED FROM SERVER".into(),
+                        ));
+                    }
+                }
+
+                // Drain actions from the window
+                loop {
+                    match action_rx.try_recv() {
+                        Ok(ClientWindowAction::SaveOptions(opts)) => {
+                            active_options = (*opts).clone();
+                            save_options(&cfg.game_dir, &opts);
+                            if let Some(live) = &active_bridge {
+                                let _ = live.action_tx.send(ClientWindowAction::SaveOptions(opts));
+                            }
+                        }
+                        Ok(ClientWindowAction::SaveServerList(servers)) => {
+                            save_servers(&cfg.game_dir, &servers);
+                        }
+                        Ok(ClientWindowAction::PingServerList(targets)) => {
+                            spawn_async_server_pings(scene_tx.clone(), targets);
+                        }
+                        Ok(ClientWindowAction::DeleteSingleplayerWorld { folder_name }) => {
+                            let _ = delete_singleplayer_world(&worlds_dir, &folder_name);
+                            let worlds = scan_singleplayer_worlds(&worlds_dir);
+                            let _ = scene_tx.send(RenderSceneUpdate::MenuWorldsUpdated(worlds));
+                        }
+                        Ok(ClientWindowAction::DisconnectToMenu) => {
+                            if let Some(live) = active_bridge.take() {
+                                let _ = live.action_tx.send(ClientWindowAction::DisconnectToMenu);
+                                drop(live);
+                            }
+                            if let Some(mut srv) = active_local_server.take() {
+                                srv.shutdown();
+                            }
+                        }
+                        Ok(ClientWindowAction::CreateAndLaunchWorld {
+                            name,
+                            seed,
+                            gamemode,
+                            difficulty,
+                        }) => {
+                            match create_singleplayer_world(
+                                &worlds_dir,
+                                &name,
+                                &seed,
+                                &gamemode,
+                                &difficulty,
+                            ) {
+                                Ok(world) => {
+                                    let worlds = scan_singleplayer_worlds(&worlds_dir);
+                                    let _ =
+                                        scene_tx.send(RenderSceneUpdate::MenuWorldsUpdated(worlds));
+                                    launch_singleplayer_session(
+                                        &cfg,
+                                        &worlds_dir,
+                                        &world,
+                                        &active_options,
+                                        &scene_tx,
+                                        &mut active_local_server,
+                                        &mut active_bridge,
+                                    )
+                                    .await;
+                                }
+                                Err(e) => {
+                                    let _ = scene_tx.send(RenderSceneUpdate::MenuConnectionError(
+                                        format!("CREATE WORLD FAILED: {e}"),
+                                    ));
+                                }
+                            }
+                        }
+                        Ok(ClientWindowAction::LaunchSingleplayer { world }) => {
+                            launch_singleplayer_session(
+                                &cfg,
+                                &worlds_dir,
+                                &world,
+                                &active_options,
+                                &scene_tx,
+                                &mut active_local_server,
+                                &mut active_bridge,
+                            )
+                            .await;
+                        }
+                        Ok(ClientWindowAction::ConnectMultiplayer { address }) => {
+                            if let Some(mut srv) = active_local_server.take() {
+                                srv.shutdown();
+                            }
+                            active_bridge = None;
+                            connect_and_enter_world(
+                                &cfg,
+                                &address,
+                                &address,
+                                &active_options,
+                                &scene_tx,
+                                &mut active_bridge,
+                            )
+                            .await;
+                        }
+                        Ok(other) => {
+                            if let Some(live) = &active_bridge {
+                                let _ = live.action_tx.send(other);
+                            }
+                        }
+                        Err(mpsc::TryRecvError::Empty) => break,
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            if let Some(mut srv) = active_local_server.take() {
+                                srv.shutdown();
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+    });
+
+    LiveRenderBridge {
+        scene_rx,
+        action_tx,
+    }
+}
+
+async fn launch_singleplayer_session(
+    cfg: &MenuSupervisorConfig,
+    worlds_dir: &std::path::Path,
+    world: &ground_ui::SingleplayerWorldEntry,
+    active_options: &ClientOptions,
+    scene_tx: &mpsc::Sender<RenderSceneUpdate>,
+    active_local_server: &mut Option<LocalServerProcess>,
+    active_bridge: &mut Option<LiveRenderBridge>,
+) {
+    if let Some(mut prev) = active_local_server.take() {
+        prev.shutdown();
+    }
+    *active_bridge = None;
+
+    let Some(server_bin) = &cfg.server_bin else {
+        let _ = scene_tx.send(RenderSceneUpdate::MenuConnectionError(
+            "NO LOCAL SOLARA-SKY BINARY FOUND (PASS --SERVER-BIN)".into(),
+        ));
+        return;
+    };
+
+    let _ = scene_tx.send(RenderSceneUpdate::MenuConnectionStatus(format!(
+        "STARTING LOCAL SERVER FOR '{}'...",
+        world.display_name
+    )));
+    let world_path = worlds_dir.join(&world.folder_name);
+    match LocalServerProcess::spawn(server_bin, &world_path, world) {
+        Ok(proc_handle) => {
+            let addr = format!("127.0.0.1:{}", proc_handle.port);
+            *active_local_server = Some(proc_handle);
+            let label = format!("SINGLEPLAYER ({})", world.display_name);
+            connect_and_enter_world(cfg, &addr, &label, active_options, scene_tx, active_bridge)
+                .await;
+            if active_bridge.is_none()
+                && let Some(mut srv) = active_local_server.take()
+            {
+                srv.shutdown();
+            }
+        }
+        Err(e) => {
+            let _ = scene_tx.send(RenderSceneUpdate::MenuConnectionError(format!(
+                "LOCAL SERVER FAILED: {e}"
+            )));
+        }
+    }
+}
+
+async fn connect_and_enter_world(
+    cfg: &MenuSupervisorConfig,
+    address: &str,
+    server_label: &str,
+    active_options: &ClientOptions,
+    scene_tx: &mpsc::Sender<RenderSceneUpdate>,
+    active_bridge: &mut Option<LiveRenderBridge>,
+) {
+    let Ok((host, port)) = parse_host_port(address) else {
+        let _ = scene_tx.send(RenderSceneUpdate::MenuConnectionError(format!(
+            "INVALID ADDRESS: {address}"
+        )));
+        return;
+    };
+    let _ = scene_tx.send(RenderSceneUpdate::MenuConnectionStatus(format!(
+        "LOGGING IN TO {host}:{port}..."
+    )));
+    let (mut conn, finished) = match login_with_cfg(host, port, cfg).await {
+        Ok(pair) => pair,
+        Err(e) => {
+            let _ = scene_tx.send(RenderSceneUpdate::MenuConnectionError(format!(
+                "LOGIN FAILED: {e}"
+            )));
+            return;
+        }
+    };
+    let _ = scene_tx.send(RenderSceneUpdate::MenuConnectionStatus(
+        "SYNCHRONIZING REGISTRIES & CHUNKS...".into(),
+    ));
+    let rd = active_options.render_distance.clamp(2, 16);
+    if let Err(e) = complete_configuration(&mut conn, rd).await {
+        let _ = scene_tx.send(RenderSceneUpdate::MenuConnectionError(format!(
+            "CONFIG FAILED: {e}"
+        )));
+        return;
+    }
+    let bootstrap = match bootstrap_play_session(&mut conn).await {
+        Ok(b) => b,
+        Err(e) => {
+            let _ = scene_tx.send(RenderSceneUpdate::MenuConnectionError(format!(
+                "WORLD BOOTSTRAP FAILED: {e}"
+            )));
+            return;
+        }
+    };
+
+    let raw_packets = bootstrap.raw_chunk_packets;
+    let models_for_boot = cfg.model_registry.clone();
+    let decoded_columns = match tokio::task::spawn_blocking(move || {
+        decode_and_mesh_chunks_parallel_with_models(
+            &raw_packets,
+            OVERWORLD_SECTIONS,
+            &models_for_boot,
+        )
+    })
+    .await
+    {
+        Ok(Ok(cols)) => cols,
+        Ok(Err(e)) => {
+            let _ = scene_tx.send(RenderSceneUpdate::MenuConnectionError(format!(
+                "CHUNK DECODE FAILED: {e}"
+            )));
+            return;
+        }
+        Err(e) => {
+            let _ = scene_tx.send(RenderSceneUpdate::MenuConnectionError(format!(
+                "WORKER JOIN FAILED: {e}"
+            )));
+            return;
+        }
+    };
+
+    let mut world_map = ClientWorldMap::new();
+    let mut chunk_meshes: HashMap<ChunkPos, Vec<WorldSectionMesh>> = HashMap::new();
+    let mut world_sections = Vec::new();
+    for col in decoded_columns {
+        let mut col_ws = Vec::new();
+        for (sec_idx, mesh) in col.meshes.into_iter().enumerate() {
+            if !mesh.is_empty() {
+                let world_y = OVERWORLD_MIN_Y + (sec_idx as i32) * 16;
+                let wsm = WorldSectionMesh {
+                    origin: Vec3::new(
+                        (col.pos.x * 16) as f32,
+                        world_y as f32,
+                        (col.pos.z * 16) as f32,
+                    ),
+                    mesh,
+                };
+                col_ws.push(wsm.clone());
+                world_sections.push(wsm);
+            }
+        }
+        chunk_meshes.insert(col.pos, col_ws);
+        world_map.insert_chunk(col.pos, col.sections);
+    }
+
+    let initial_entities: Vec<RemoteEntityVisual> = bootstrap
+        .initial_entities
+        .iter()
+        .map(|e| RemoteEntityVisual {
+            entity_id: e.entity_id,
+            entity_type: e.entity_type.max(0) as u32,
+            feet_pos: Vec3::new(
+                e.position[0] as f32,
+                e.position[1] as f32,
+                e.position[2] as f32,
+            ),
+            yaw_deg: e.yaw_deg,
+            sneaking: false,
+        })
+        .collect();
+
+    let chunk_count = world_map.chunk_count();
+    let cam = VoxelCamera {
+        position: Vec3::new(
+            bootstrap.spawn.position[0] as f32,
+            bootstrap.spawn.position[1] as f32 + 1.62,
+            bootstrap.spawn.position[2] as f32,
+        ),
+        yaw_rad: bootstrap.spawn.yaw_deg.to_radians(),
+        pitch_rad: -0.20,
+        fov_y_rad: active_options.fov_deg.to_radians(),
+        ..Default::default()
+    };
+
+    let live = spawn_live_network_bridge(
+        conn,
+        LiveBridgeInit {
+            world_map,
+            chunk_meshes,
+            model_registry: cfg.model_registry.clone(),
+            initial_entities: initial_entities.clone(),
+            initial_players: bootstrap.initial_players.clone(),
+            initial_inventory: bootstrap.initial_inventory,
+            local_entity_id: bootstrap.join_info.entity_id,
+            local_uuid: finished.uuid,
+            spawn_feet: bootstrap.spawn.position,
+            assets_dir: cfg.assets_dir.clone(),
+            game_dir: cfg.game_dir.clone(),
+            initial_options: active_options.clone(),
+        },
+    );
+    *active_bridge = Some(live);
+    let _ = scene_tx.send(RenderSceneUpdate::EnterWorld(Box::new(EnterWorldPayload {
+        camera: cam,
+        sections: world_sections,
+        entities: initial_entities,
+        initial_health: bootstrap.initial_health,
+        initial_day_time: bootstrap.initial_day_time,
+        initial_inventory: bootstrap.initial_inventory,
+        initial_inventory_damage: bootstrap.initial_inventory_damage,
+        initial_xp: bootstrap.initial_xp,
+        initial_survival: bootstrap.join_info.game_mode == 0,
+        initial_chunks: chunk_count,
+        server_label: server_label.to_string(),
+    })));
 }

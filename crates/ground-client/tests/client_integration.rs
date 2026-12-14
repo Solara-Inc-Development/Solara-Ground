@@ -159,4 +159,59 @@ fn cross_crate_client_data_ui_audio_particles_and_greedy_mesher_integration() {
     let cape = ground_render::player_skin::build_player_cape_mesh(glam::Vec3::ZERO, 0.0, false);
     assert_eq!(classic.verts.len(), 288);
     assert_eq!(cape.indices.len(), 36);
+
+    // Phase 17: options.txt, servers.dat, full F3 debug overlay, and Title/Singleplayer/Multiplayer/Options UI
+    let mut opts = ground_ui::ClientOptions {
+        render_distance: 12,
+        fov_deg: 85.0,
+        vsync: true,
+        max_fps: 144,
+        ..Default::default()
+    };
+    opts.keybinds
+        .set(ground_ui::KeyAction::DebugScreen, "key.keyboard.f4".into());
+    let reparsed = ground_ui::ClientOptions::parse_options_txt(&opts.to_options_txt());
+    assert_eq!(reparsed.render_distance, 12);
+    assert!((reparsed.fov_deg - 85.0).abs() < 0.01);
+    assert!(reparsed.vsync);
+    assert_eq!(reparsed.keybinds.debug_screen, "key.keyboard.f4");
+
+    let servers = vec![ground_ui::ServerListEntry::new(
+        "Solara-Sky Test",
+        "127.0.0.1:25565",
+    )];
+    let parsed_srvs = ground_ui::parse_server_list(&ground_ui::serialize_server_list(&servers));
+    assert_eq!(parsed_srvs.len(), 1);
+    assert_eq!(parsed_srvs[0].address, "127.0.0.1:25565");
+
+    let mut f3_hud = HudModel {
+        width: 1280,
+        height: 720,
+        f3_open: true,
+        ..Default::default()
+    };
+    f3_hud.f3.targeted_block = Some([10, -58, 12]);
+    f3_hud.f3.targeted_block_name = "minecraft:oak_stairs".into();
+    f3_hud.f3.targeted_block_props = vec!["facing=north".into(), "half=bottom".into()];
+    let f3_verts = build_full_ui_vertices(&f3_hud);
+    assert!(
+        f3_verts.len() > ui_base.len(),
+        "full F3 debug screen should emit two-column telemetry vertices"
+    );
+
+    let menu = ground_ui::MenuState {
+        screen: ground_ui::AppScreen::Title,
+        singleplayer_server_found: true,
+        ..Default::default()
+    };
+    let menu_verts = ground_ui::build_menu_ui_vertices(1280.0, 720.0, &menu);
+    assert!(menu_verts.len() > 600);
+    assert_eq!(
+        ground_ui::hit_test_menu(1280.0, 720.0, &menu, [640.0, 335.0]),
+        Some(ground_ui::MenuHitAction::OpenSingleplayer)
+    );
+    assert_eq!(
+        ground_ui::hit_test_pause_menu(1280.0, 720.0, [640.0, 330.0]),
+        Some(ground_ui::MenuHitAction::PauseOptions)
+    );
 }

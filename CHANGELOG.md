@@ -4,6 +4,16 @@ All notable milestones, architectural additions, and verified changes in `Solara
 
 ---
 
+## [Phase 17 — Title Screen, Singleplayer Local Server Launch, Multiplayer List, `options.txt` & Full `F3` Screen] — 2026-12-14
+### Added
+- Added `crates/ground-ui/src/options.rs` implementing panic-free Minecraft-compatible `options.txt` (`key:value`) parsing/serialization (`renderDistance`, `fov`, `guiScale`, `enableVsync`, `maxFps`, `mouseSensitivity`, `soundCategory_*`, and `12` bindable `KeyAction`s), `servers.dat` local server list persistence, and `SingleplayerWorldEntry` metadata + safe folder sanitization.
+- Added `crates/ground-ui/src/menus.rs` (`AppScreen`, `MenuState`, `MenuHitAction`, `OptionsTab`, `build_menu_ui_vertices`, `hit_test_menu`, `hit_test_pause_menu`) rendering the Title Screen, Singleplayer world list & Create World form, Multiplayer server list with live ping telemetry, Add/Edit Server & Direct Connect forms, tabbed Options (`VIDEO` / `AUDIO` / `CONTROLS` with interactive keybind rebinding), Connecting screen, and clickable `Esc` Pause menu.
+- Added `F3DebugInfo` and a full two-column Vanilla-style `F3` Debug Overlay in `crates/ground-ui/src/hud_layout.rs` displaying FPS/frametime, VSync/FPS cap, visible/total sections, XYZ/block/chunk coords, cardinal facing + yaw/pitch, sky/block light, biome, day clock, display/FOV/render distance, and targeted block state properties (`state_properties_buf`).
+- Added `crates/ground-client/src/local_server.rs` (`find_local_server_binary`, `scan_singleplayer_worlds`, `create_singleplayer_world`, `delete_singleplayer_world` with path-traversal guards, and `LocalServerProcess`) spawning a locally installed `solara-sky --singleplayer-local <port>` binary bound strictly to `127.0.0.1` with zero server code inside `solara-ground`.
+- Wired live Options application (FOV, VSync `PresentMode`, Max FPS pacing, Mouse Sensitivity, Audio `CategoryVolumes`, and configurable Keybinds), async Multiplayer server pinging, and the interactive menu/session supervisor in `ground-render` and `ground-client` (`40/40` tests + all 5 live E2E modes passing).
+
+---
+
 ## [Phase 16 — Pure-Rust `.ogg` Streaming 3D Audio (`sounds.json`) & `64x64` Skins/Capes] — 2026-12-07 (`d009390`..`c23ad23`)
 ### Added
 - Added `SoundSource`, `SoundHolder`, `decode_sound_packet` (`0x77`), `decode_sound_entity_packet` (`0x76`), and `ProfileProperty` preservation inside `decode_player_info_update` (`0x47`) in `crates/ground-protocol/src/config_play.rs`.

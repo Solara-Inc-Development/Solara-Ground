@@ -3,6 +3,8 @@
 
 pub mod font;
 pub mod hud_layout;
+pub mod menus;
+pub mod options;
 
 use bytemuck::{Pod, Zeroable};
 
@@ -14,10 +16,18 @@ pub struct UiVertex {
 }
 
 pub use hud_layout::{
-    ContainerMenuKind, ContainerWindowModel, HudModel, QUICK_CRAFT_RECIPES, RecipeBookEntryUi,
-    RecipeBookHitAction, RecipeBookModel, UiSlotDisplay, build_full_ui_vertices,
+    ContainerMenuKind, ContainerWindowModel, F3DebugInfo, HudModel, QUICK_CRAFT_RECIPES,
+    RecipeBookEntryUi, RecipeBookHitAction, RecipeBookModel, UiSlotDisplay, build_full_ui_vertices,
     container_slot_rects, durability_bar_color_and_ratio, hit_test_container_slot,
     hit_test_recipe_book, is_inside_container_panel, is_inside_recipe_book_panel,
+};
+pub use menus::{
+    AppScreen, MenuHitAction, MenuState, OptionsTab, build_menu_ui_vertices, hit_test_menu,
+    hit_test_pause_menu,
+};
+pub use options::{
+    AudioOptions, ClientOptions, KeyAction, KeyBindings, ServerListEntry, ServerPingState,
+    SingleplayerWorldEntry, parse_server_list, sanitize_world_folder_name, serialize_server_list,
 };
 
 #[cfg(test)]

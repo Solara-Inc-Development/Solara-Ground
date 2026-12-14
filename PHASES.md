@@ -1,6 +1,6 @@
 # PHASES.md — Solara-Ground Development Phases (`Phase 0` – `Phase 45`)
 
-> **Overall Progress:** `16 / 46` Phases (`Phases 0–15` Complete; `Phases 16–45` Planned)  
+> **Overall Progress:** `18 / 46` Phases (`Phases 0–17` Complete; `Phases 18–45` Planned)  
 > **Structure:** `7` Stages (`Stage 0` – `Stage 6`) — **Playable-First**: Stage 1 delivers a fully playable client before later stages add more content.  
 > **Target:** Complete, optimized Vanilla Minecraft: Java Edition `26.3` (`777`) client
 
@@ -32,8 +32,8 @@
 | **Phase 14** | Runtime JSON `blockstates`/`models` Mesher, Stitched Texture Atlas, Biome Tinting & Smooth Lighting (AO) | **Completed** (`b12c695`) |
 | **Phase 15** | Sloped Flowing Water/Lava Mesher, Underwater Fog, Oxygen HUD, Fire Overlay & Buckets | **Completed** (`60faeaa`) |
 | **Phase 16** | Pure-Rust `.ogg` Streaming 3D Audio (`sounds.json`) & `64x64` Player Skins/Capes | **Completed** (`c23ad23`) |
-| **Phase 17** | Title Screen (Singleplayer via local server + Multiplayer server list), Options/Keybinds Menu & `F3` Debug Screen | Planned (next, on approval) |
-| **Phase 18** | Enchanting, Anvil & Grindstone Screens, Enchanted Glint Shader, XP Orbs, Crop Stages & Baby Mob Models | Planned |
+| **Phase 17** | Title Screen (Singleplayer via local server + Multiplayer server list), Options/Keybinds Menu (`options.txt`) & Full `F3` Debug Screen | **Completed** (2026-12-14) |
+| **Phase 18** | Enchanting, Anvil & Grindstone Screens, Enchanted Glint Shader, XP Orbs, Crop Stages & Baby Mob Models | Planned (next, on approval) |
 
 ## Stage 2 — Beat-the-Game Progression: Nether, End, Bosses & Mobility (`Phases 19–25`)
 

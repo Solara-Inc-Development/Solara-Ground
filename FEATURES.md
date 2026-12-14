@@ -1,11 +1,11 @@
 # FEATURES.md — Solara-Ground Feature Matrix
 
 > **Target Minecraft Version:** Java Edition **`26.3`** (*Wilderness Bound*, Protocol **`777`**)  
-> **Current Baseline:** `Phase 16 Complete`
+> **Current Baseline:** `Phase 17 Complete`
 
 ---
 
-## 1. Implemented & Verified Features (`Phases 0–16`)
+## 1. Implemented & Verified Features (`Phases 0–17`)
 
 ### Protocol, Authentication & Asset Safety
 - [x] Connects to standard MC `26.3` (`777`) servers (Vanilla, Paper, Purpur, Velocity/BungeeCord, `Solara-Sky`)
@@ -38,16 +38,17 @@
 - [x] **Phase 13 Interactive Recipe Book Sidebar:** Decodes `s2c::RECIPE_BOOK_SETTINGS` (`0x4D`), `RECIPE_BOOK_ADD` (`0x4B`), `RECIPE_BOOK_REMOVE` (`0x4C`), and `PLACE_GHOST_RECIPE` (`0x40`); renders `[RB]` toggle button + sidebar with search input, craftable-only toggle, 5 category tabs (`ALL`, `EQP`, `BLD`, `RED`, `MSC`), `4x5` paginated recipe grid with craftability borders, ghost slot overlays, and click-to-fill via `c2s::PLACE_RECIPE` (`0x27`) & `c2s::RECIPE_BOOK_CHANGE_SETTINGS` (`0x2F`)
 - [x] Live `T`/`/` Chat & Command typing bar with `Tab` server auto-completion, Death/Respawn overlay (`R`), `Esc` Pause menu & pure-Rust `.ogg` Vorbis (`lewton`) + `sounds.json` stereo spatial audio mixer with per-category volumes (`ground-audio`), falling back cleanly to 16-bit PCM synthesis when local Mojang assets are absent
 - [x] **Phase 16 Pure-Rust `.ogg` Audio & `64x64` Mojang Skins/Capes:** Decodes MC `26.3` `s2c::SOUND` (`0x77`), `s2c::SOUND_ENTITY` (`0x76`), and `PLAYER_INFO_UPDATE` (`0x47`) `textures` profile properties; resolves weighted `minecraft/sounds.json` events through `LocalMojangAssets`, decodes mono/stereo `.ogg` Vorbis streams cleanly in pure Rust with linear resampling, 3D stereo panning, and `Master`/`Music`/`Ambient`/`Blocks`/`Players`/`Hostile`/`Ui` volume controls; parses base64 Mojang `textures` JSON, enforces strict `https://textures.minecraft.net/texture/...` host allowlisting, upgrades legacy `64x32` skins, and renders `64x64` classic (`4px` arms) and slim (`3px` arms) 3D player models + outer hat/jacket/sleeve/pants layers + `64x32` capes via `skin.wgsl`
+- [x] **Phase 17 Title Screen, Singleplayer Local Server Launch, Multiplayer Server List, Options/Keybinds (`options.txt`) & Full `F3` Debug Screen:** Launching `solara-ground` without `--connect` (or with `--menu`) opens the interactive Title Screen (`SINGLEPLAYER`, `MULTIPLAYER`, `OPTIONS...`, `QUIT GAME`); Multiplayer manages a persistent `servers.dat` list with Add/Edit/Delete, Direct Connect, and live async MC `26.3` Status pings (MOTD, player count, latency); Singleplayer manages local `worlds/` (Create/Load/Delete with safe path-traversal guards) and spawns a locally installed `solara-sky` binary bound strictly to `127.0.0.1` (`--singleplayer-local`) with graceful save & shutdown on disconnect; Options persists Video (Render Distance, FOV, GUI Scale, VSync, Max FPS), Audio (Master + 8 category sliders wired live into `ground-audio::CategoryVolumes`), and Controls (Mouse Sensitivity + interactive 12-action keybind remapping) to `options.txt`; clickable `Esc` Pause menu (`Resume`, `Options`, `Mode`, `Disconnect to Title`, `Quit`); and full two-column Vanilla-style `F3` Debug Overlay displaying FPS/frametime, VSync/cap, section culling stats, XYZ/block/chunk coords, facing yaw/pitch, light/biome, day clock, display/FOV/RD, and targeted block state properties
 
 ---
 
 ## 2. Partially Implemented Mechanics (Scoped for Upcoming Phases)
 
-- **Main Menu & Options GUI:** Interactive audio sliders (`CategoryVolumes` API) and server persistence work cleanly in backend crates; visual Title Screen, Multiplayer server list UI, Options sliders screen, and Singleplayer local-server launch arrive in **Phase 17**.
+- **Enchanting, Farming & Launcher Integration:** Enchanting/Anvil/Grindstone screens, enchanted glint shader, crop growth models, and XP orbs arrive in **Phase 18**; **Solara Launcher** wiring remains deferred until **Phase 45**.
 
 ---
 
-## 3. Planned Features (`Phases 17–45`)
+## 3. Planned Features (`Phases 18–45`)
 
 See [PHASES.md](./PHASES.md) and [ROADMAP.md](./ROADMAP.md) for the complete `35`-phase, 6-stage plan to reach **100% Vanilla `26.3` client parity** and extreme Rust/GPU optimization. **Stage 1 (`Phases 11–18`)** makes the client fully playable first: mining & durability, mouse container screens, recipe book, real block models + smooth lighting, fluids, `.ogg` audio & skins, title screen with Singleplayer/Multiplayer, options menu, and enchanting/farming visuals.
 

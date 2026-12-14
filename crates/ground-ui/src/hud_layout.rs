@@ -518,6 +518,49 @@ fn push_slot_durability_bar(
 }
 
 #[derive(Debug, Clone)]
+pub struct F3DebugInfo {
+    pub yaw_deg: f32,
+    pub pitch_deg: f32,
+    pub sky_light: u8,
+    pub block_light: u8,
+    pub biome_name: String,
+    pub targeted_block: Option<[i32; 3]>,
+    pub targeted_block_name: String,
+    pub targeted_block_props: Vec<String>,
+    pub rendered_sections: usize,
+    pub total_sections: usize,
+    pub render_distance: u8,
+    pub fov_deg: f32,
+    pub vsync: bool,
+    pub max_fps: u32,
+    pub gui_scale: u8,
+    pub server_label: String,
+}
+
+impl Default for F3DebugInfo {
+    fn default() -> Self {
+        Self {
+            yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            sky_light: 15,
+            block_light: 0,
+            biome_name: "minecraft:plains".into(),
+            targeted_block: None,
+            targeted_block_name: String::new(),
+            targeted_block_props: Vec::new(),
+            rendered_sections: 0,
+            total_sections: 0,
+            render_distance: 8,
+            fov_deg: 75.0,
+            vsync: false,
+            max_fps: 260,
+            gui_scale: 1,
+            server_label: "MULTIPLAYER".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct HudModel {
     pub width: u32,
     pub height: u32,
@@ -542,6 +585,8 @@ pub struct HudModel {
     pub paused: bool,
     pub inventory_open: bool,
     pub chat_open: bool,
+    pub f3_open: bool,
+    pub f3: F3DebugInfo,
     pub chat_input: String,
     pub tab_hint: String,
     pub fps: u32,
@@ -580,6 +625,8 @@ impl Default for HudModel {
             paused: false,
             inventory_open: false,
             chat_open: false,
+            f3_open: false,
+            f3: F3DebugInfo::default(),
             chat_input: String::new(),
             tab_hint: String::new(),
             fps: 0,
@@ -651,59 +698,210 @@ pub fn build_full_ui_vertices(m: &HudModel) -> Vec<UiVertex> {
         }
     }
 
-    // 1. Top-Left Crisp F3-Lite Telemetry Overlay + Day/Night Clock
-    push_rect_px(
-        &mut out,
-        sw,
-        sh,
-        [10.0, 10.0, 520.0, 60.0],
-        [14, 16, 22, 172],
-    );
-    push_text_px(
-        &mut out,
-        (sw, sh),
-        (18.0, 16.0),
-        2.0,
-        &format!(
-            "SOLARA 26.3 | {} FPS ({:.1} MS) | {}",
-            m.fps,
-            m.frame_ms,
-            day_phase_label(m.day_time_ticks)
-        ),
-        [110, 235, 165, 255],
-    );
-    push_text_px(
-        &mut out,
-        (sw, sh),
-        (18.0, 34.0),
-        1.8,
-        &format!(
-            "XYZ {:.0} {:.0} {:.0} | CHUNKS {} | ENT {} | {}",
-            m.camera_pos[0],
-            m.camera_pos[1],
-            m.camera_pos[2],
-            m.chunk_count,
-            m.entity_count,
-            if m.survival_physics {
-                if m.sneaking {
-                    "SURVIVAL [CROUCH]"
-                } else {
+    // 1. Top-Left Crisp Telemetry or Full Vanilla-Style F3 Debug Screen
+    if m.f3_open {
+        let bx = m.camera_pos[0].floor() as i32;
+        let by = m.camera_pos[1].floor() as i32;
+        let bz = m.camera_pos[2].floor() as i32;
+        let cx_ch = bx.div_euclid(16);
+        let cy_ch = by.div_euclid(16);
+        let cz_ch = bz.div_euclid(16);
+        let rx = bx.rem_euclid(16);
+        let ry = by.rem_euclid(16);
+        let rz = bz.rem_euclid(16);
+        let yaw_norm = ((m.f3.yaw_deg % 360.0) + 540.0) % 360.0 - 180.0;
+        let facing = if (-45.0..45.0).contains(&yaw_norm) {
+            "SOUTH (+Z)"
+        } else if (45.0..135.0).contains(&yaw_norm) {
+            "WEST (-X)"
+        } else if (-135.0..-45.0).contains(&yaw_norm) {
+            "EAST (+X)"
+        } else {
+            "NORTH (-Z)"
+        };
+        let fps_cap = if m.f3.max_fps >= 260 {
+            "INF".to_string()
+        } else {
+            m.f3.max_fps.to_string()
+        };
+        let day_num = m.day_time_ticks.div_euclid(24_000);
+        let day_ticks = m.day_time_ticks.rem_euclid(24_000);
+        let left_lines = [
+            format!("SOLARA-GROUND 26.3 (PROTOCOL 777 / {})", m.f3.server_label),
+            format!(
+                "{} FPS ({:.2} MS) | VSYNC: {} | CAP: {}",
+                m.fps,
+                m.frame_ms,
+                if m.f3.vsync { "ON" } else { "OFF" },
+                fps_cap
+            ),
+            format!(
+                "C: {}/{} SECTIONS | CHUNKS: {} | E: {}",
+                m.f3.rendered_sections, m.f3.total_sections, m.chunk_count, m.entity_count
+            ),
+            format!(
+                "XYZ: {:.3} / {:.3} / {:.3}",
+                m.camera_pos[0], m.camera_pos[1], m.camera_pos[2]
+            ),
+            format!("BLOCK: {} {} {} [{} {} {}]", bx, by, bz, rx, ry, rz),
+            format!("CHUNK: {} {} {}", cx_ch, cy_ch, cz_ch),
+            format!(
+                "FACING: {} ({:.1} / {:.1})",
+                facing, yaw_norm, m.f3.pitch_deg
+            ),
+            format!(
+                "LIGHT: {} ({} SKY, {} BLOCK) | BIOME: {}",
+                m.f3.sky_light.max(m.f3.block_light),
+                m.f3.sky_light,
+                m.f3.block_light,
+                m.f3.biome_name.to_ascii_uppercase()
+            ),
+            format!(
+                "DAY {} ({} {}) | MODE: {}",
+                day_num,
+                day_phase_label(m.day_time_ticks),
+                day_ticks,
+                if m.survival_physics {
                     "SURVIVAL"
+                } else {
+                    "FLY"
                 }
-            } else {
-                "FLY"
+            ),
+        ];
+        for (i, line) in left_lines.iter().enumerate() {
+            let ly = 8.0 + (i as f32) * 18.0;
+            let lw = (line.len() as f32 * 8.4 + 12.0).min(sw * 0.56);
+            push_rect_px(
+                &mut out,
+                sw,
+                sh,
+                [6.0, ly - 2.0, lw, 16.0],
+                [12, 16, 22, 178],
+            );
+            push_text_px(
+                &mut out,
+                (sw, sh),
+                (12.0, ly + 1.0),
+                1.4,
+                line,
+                if i == 0 {
+                    [112, 242, 176, 255]
+                } else {
+                    [236, 242, 252, 255]
+                },
+            );
+        }
+
+        let mut right_lines = vec![
+            format!(
+                "RUST NATIVE WGPU | {}-{}",
+                std::env::consts::OS.to_ascii_uppercase(),
+                std::env::consts::ARCH.to_ascii_uppercase()
+            ),
+            format!(
+                "DISPLAY: {}X{} | FOV: {:.0} | RD: {} | GUI: {}X",
+                m.width, m.height, m.f3.fov_deg, m.f3.render_distance, m.f3.gui_scale
+            ),
+            format!(
+                "ENV: {} | AIR: {}/300 | FIRE: {}",
+                if m.head_in_lava {
+                    "LAVA"
+                } else if m.head_in_water {
+                    "WATER"
+                } else {
+                    "AIR"
+                },
+                m.air_supply,
+                if m.on_fire { "YES" } else { "NO" }
+            ),
+        ];
+        if let Some(tb) = m.f3.targeted_block {
+            right_lines.push(format!("TARGETED BLOCK: {}, {}, {}", tb[0], tb[1], tb[2]));
+            if !m.f3.targeted_block_name.is_empty() {
+                right_lines.push(m.f3.targeted_block_name.to_ascii_uppercase());
             }
-        ),
-        [228, 235, 248, 255],
-    );
-    push_text_px(
-        &mut out,
-        (sw, sh),
-        (18.0, 52.0),
-        1.5,
-        "[E] INV/CRAFT  [T] CHAT  [/] CMD  [F] WALK/FLY  [SCROLL/1-9] ITEM",
-        [176, 192, 218, 235],
-    );
+            for prop in m.f3.targeted_block_props.iter().take(6) {
+                right_lines.push(prop.to_ascii_uppercase());
+            }
+        }
+        for (i, line) in right_lines.iter().enumerate() {
+            let ly = 8.0 + (i as f32) * 18.0;
+            let lw = (line.len() as f32 * 8.4 + 12.0).min(sw * 0.44);
+            let rx_pos = (sw - lw - 6.0).max(sw * 0.52);
+            push_rect_px(
+                &mut out,
+                sw,
+                sh,
+                [rx_pos, ly - 2.0, lw, 16.0],
+                [12, 16, 22, 178],
+            );
+            push_text_px(
+                &mut out,
+                (sw, sh),
+                (rx_pos + 6.0, ly + 1.0),
+                1.4,
+                line,
+                if i == 0 {
+                    [112, 242, 176, 255]
+                } else {
+                    [226, 236, 250, 255]
+                },
+            );
+        }
+    } else {
+        push_rect_px(
+            &mut out,
+            sw,
+            sh,
+            [10.0, 10.0, 520.0, 60.0],
+            [14, 16, 22, 172],
+        );
+        push_text_px(
+            &mut out,
+            (sw, sh),
+            (18.0, 16.0),
+            2.0,
+            &format!(
+                "SOLARA 26.3 | {} FPS ({:.1} MS) | {}",
+                m.fps,
+                m.frame_ms,
+                day_phase_label(m.day_time_ticks)
+            ),
+            [110, 235, 165, 255],
+        );
+        push_text_px(
+            &mut out,
+            (sw, sh),
+            (18.0, 34.0),
+            1.8,
+            &format!(
+                "XYZ {:.0} {:.0} {:.0} | CHUNKS {} | ENT {} | {}",
+                m.camera_pos[0],
+                m.camera_pos[1],
+                m.camera_pos[2],
+                m.chunk_count,
+                m.entity_count,
+                if m.survival_physics {
+                    if m.sneaking {
+                        "SURVIVAL [CROUCH]"
+                    } else {
+                        "SURVIVAL"
+                    }
+                } else {
+                    "FLY"
+                }
+            ),
+            [228, 235, 248, 255],
+        );
+        push_text_px(
+            &mut out,
+            (sw, sh),
+            (18.0, 52.0),
+            1.5,
+            "[F3] DEBUG  [E] INV  [T] CHAT  [F] WALK/FLY  [ESC] MENU",
+            [176, 192, 218, 235],
+        );
+    }
 
     // 1b. Top-Right Active Status Potion Effect Badges
     for (idx, (label, accent)) in m.effect_badges.iter().take(6).enumerate() {
@@ -1722,10 +1920,10 @@ pub fn build_full_ui_vertices(m: &HudModel) -> Vec<UiVertex> {
             [255, 224, 150, 255],
         );
     } else if m.paused {
-        // 8. Esc Pause & Settings Overlay Menu
+        // 8. Esc Pause & Settings Overlay Menu (clickable + keyboard shortcuts)
         push_rect_px(&mut out, sw, sh, [0.0, 0.0, sw, sh], [8, 10, 16, 168]);
         let mw = 390.0f32;
-        let mh = 240.0f32;
+        let mh = 282.0f32;
         let mx = cx - mw * 0.5;
         let my = cy - mh * 0.5;
         push_rect_px(
@@ -1740,7 +1938,7 @@ pub fn build_full_ui_vertices(m: &HudModel) -> Vec<UiVertex> {
         push_text_px(
             &mut out,
             (sw, sh),
-            (mx + 100.0, my + 20.0),
+            (mx + 100.0, my + 18.0),
             2.6,
             "SOLARA PAUSED",
             [110, 235, 165, 255],
@@ -1748,28 +1946,29 @@ pub fn build_full_ui_vertices(m: &HudModel) -> Vec<UiVertex> {
 
         let items = [
             "[ESC] RESUME GAME",
+            "[O]   OPTIONS...",
             if m.survival_physics {
                 "[F]   MODE: SURVIVAL WALKING"
             } else {
                 "[F]   MODE: CREATIVE FLY"
             },
-            "[E]   OPEN INVENTORY & CRAFT",
-            "[Q]   DISCONNECT AND EXIT",
+            "[M]   DISCONNECT TO TITLE",
+            "[Q]   QUIT GAME",
         ];
         for (idx, label) in items.iter().enumerate() {
-            let iy = my + 64.0 + (idx as f32) * 38.0;
+            let iy = my + 60.0 + (idx as f32) * 38.0;
             push_rect_px(
                 &mut out,
                 sw,
                 sh,
-                [mx + 28.0, iy, mw - 56.0, 28.0],
+                [mx + 28.0, iy, mw - 56.0, 30.0],
                 [38, 44, 58, 240],
             );
             push_text_px(
                 &mut out,
                 (sw, sh),
-                (mx + 42.0, iy + 7.0),
-                1.8,
+                (mx + 42.0, iy + 8.0),
+                1.7,
                 label,
                 [238, 242, 252, 255],
             );
