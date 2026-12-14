@@ -28,8 +28,130 @@ pub const fn entity_hitbox(entity_type: u32) -> (f32, f32) {
             (0.25, 0.25)
         }
         generated_entities::id::AREA_EFFECT_CLOUD => (6.0, 0.5),
+        generated_entities::id::ACACIA_BOAT
+        | generated_entities::id::BIRCH_BOAT
+        | generated_entities::id::CHERRY_BOAT
+        | generated_entities::id::DARK_OAK_BOAT
+        | generated_entities::id::JUNGLE_BOAT
+        | generated_entities::id::MANGROVE_BOAT
+        | generated_entities::id::OAK_BOAT
+        | generated_entities::id::PALE_OAK_BOAT
+        | generated_entities::id::POPLAR_BOAT
+        | generated_entities::id::SPRUCE_BOAT
+        | generated_entities::id::ACACIA_CHEST_BOAT
+        | generated_entities::id::BIRCH_CHEST_BOAT
+        | generated_entities::id::CHERRY_CHEST_BOAT
+        | generated_entities::id::DARK_OAK_CHEST_BOAT
+        | generated_entities::id::JUNGLE_CHEST_BOAT
+        | generated_entities::id::MANGROVE_CHEST_BOAT
+        | generated_entities::id::OAK_CHEST_BOAT
+        | generated_entities::id::PALE_OAK_CHEST_BOAT
+        | generated_entities::id::POPLAR_CHEST_BOAT
+        | generated_entities::id::SPRUCE_CHEST_BOAT => (1.375, 0.5625),
+        generated_entities::id::MINECART
+        | generated_entities::id::CHEST_MINECART
+        | generated_entities::id::FURNACE_MINECART
+        | generated_entities::id::TNT_MINECART
+        | generated_entities::id::HOPPER_MINECART
+        | generated_entities::id::COMMAND_BLOCK_MINECART
+        | generated_entities::id::SPAWNER_MINECART => (0.98, 0.7),
+        generated_entities::id::HORSE
+        | generated_entities::id::DONKEY
+        | generated_entities::id::MULE
+        | generated_entities::id::SKELETON_HORSE
+        | generated_entities::id::ZOMBIE_HORSE => (1.3964844, 1.6),
+        generated_entities::id::FISHING_BOBBER => (0.25, 0.25),
+        generated_entities::id::LEASH_KNOT => (0.375, 0.5),
         _ => (0.8, 1.5),
     }
+}
+
+/// Returns `true` if `entity_type` is any wood Boat or Chest Boat variant.
+#[inline]
+pub const fn is_boat_entity_type(entity_type: u32) -> bool {
+    matches!(
+        entity_type,
+        generated_entities::id::ACACIA_BOAT
+            | generated_entities::id::BIRCH_BOAT
+            | generated_entities::id::CHERRY_BOAT
+            | generated_entities::id::DARK_OAK_BOAT
+            | generated_entities::id::JUNGLE_BOAT
+            | generated_entities::id::MANGROVE_BOAT
+            | generated_entities::id::OAK_BOAT
+            | generated_entities::id::PALE_OAK_BOAT
+            | generated_entities::id::POPLAR_BOAT
+            | generated_entities::id::SPRUCE_BOAT
+            | generated_entities::id::ACACIA_CHEST_BOAT
+            | generated_entities::id::BIRCH_CHEST_BOAT
+            | generated_entities::id::CHERRY_CHEST_BOAT
+            | generated_entities::id::DARK_OAK_CHEST_BOAT
+            | generated_entities::id::JUNGLE_CHEST_BOAT
+            | generated_entities::id::MANGROVE_CHEST_BOAT
+            | generated_entities::id::OAK_CHEST_BOAT
+            | generated_entities::id::PALE_OAK_CHEST_BOAT
+            | generated_entities::id::POPLAR_CHEST_BOAT
+            | generated_entities::id::SPRUCE_CHEST_BOAT
+    )
+}
+
+/// Returns `true` if `entity_type` is a Chest Boat variant.
+#[inline]
+pub const fn is_chest_boat_entity_type(entity_type: u32) -> bool {
+    matches!(
+        entity_type,
+        generated_entities::id::ACACIA_CHEST_BOAT
+            | generated_entities::id::BIRCH_CHEST_BOAT
+            | generated_entities::id::CHERRY_CHEST_BOAT
+            | generated_entities::id::DARK_OAK_CHEST_BOAT
+            | generated_entities::id::JUNGLE_CHEST_BOAT
+            | generated_entities::id::MANGROVE_CHEST_BOAT
+            | generated_entities::id::OAK_CHEST_BOAT
+            | generated_entities::id::PALE_OAK_CHEST_BOAT
+            | generated_entities::id::POPLAR_CHEST_BOAT
+            | generated_entities::id::SPRUCE_CHEST_BOAT
+    )
+}
+
+/// Returns `true` if `entity_type` is any Minecart variant.
+#[inline]
+pub const fn is_minecart_entity_type(entity_type: u32) -> bool {
+    matches!(
+        entity_type,
+        generated_entities::id::MINECART
+            | generated_entities::id::CHEST_MINECART
+            | generated_entities::id::FURNACE_MINECART
+            | generated_entities::id::TNT_MINECART
+            | generated_entities::id::HOPPER_MINECART
+            | generated_entities::id::COMMAND_BLOCK_MINECART
+            | generated_entities::id::SPAWNER_MINECART
+    )
+}
+
+/// Returns `true` if `entity_type` is an Equine mount (`Horse`, `Donkey`, `Mule`, `SkeletonHorse`, `ZombieHorse`).
+#[inline]
+pub const fn is_equine_entity_type(entity_type: u32) -> bool {
+    matches!(
+        entity_type,
+        generated_entities::id::HORSE
+            | generated_entities::id::DONKEY
+            | generated_entities::id::MULE
+            | generated_entities::id::SKELETON_HORSE
+            | generated_entities::id::ZOMBIE_HORSE
+    )
+}
+
+/// Returns `true` if `item_id` is a valid MC `26.3` Horse Armor item.
+#[inline]
+pub const fn is_horse_armor_item(item_id: u32) -> bool {
+    matches!(
+        item_id,
+        generated_items::id::COPPER_HORSE_ARMOR
+            | generated_items::id::IRON_HORSE_ARMOR
+            | generated_items::id::GOLDEN_HORSE_ARMOR
+            | generated_items::id::DIAMOND_HORSE_ARMOR
+            | generated_items::id::NETHERITE_HORSE_ARMOR
+            | generated_items::id::LEATHER_HORSE_ARMOR
+    )
 }
 
 /// Canonical `(short_hud_tag, rgba_color)` for all `40` MC `26.3` `minecraft:mob_effect` IDs (`0..=39`).
@@ -242,6 +364,20 @@ mod tests {
         assert!(generated_items::by_key("diamond_sword").is_some());
         assert_eq!(entity_hitbox(generated_entities::id::PLAYER), (0.6, 1.8));
         assert_eq!(entity_hitbox(generated_entities::id::PIG), (0.9, 0.9));
+        assert_eq!(
+            entity_hitbox(generated_entities::id::OAK_BOAT),
+            (1.375, 0.5625)
+        );
+        assert_eq!(entity_hitbox(generated_entities::id::MINECART), (0.98, 0.7));
+        assert!(is_boat_entity_type(generated_entities::id::OAK_BOAT));
+        assert!(is_chest_boat_entity_type(
+            generated_entities::id::OAK_CHEST_BOAT
+        ));
+        assert!(is_minecart_entity_type(generated_entities::id::MINECART));
+        assert!(is_equine_entity_type(generated_entities::id::HORSE));
+        assert!(is_horse_armor_item(
+            generated_items::id::DIAMOND_HORSE_ARMOR
+        ));
         assert_eq!(
             item_max_durability(generated_items::id::WOODEN_PICKAXE),
             Some(59)

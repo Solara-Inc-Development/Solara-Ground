@@ -93,6 +93,15 @@ pub enum RenderSceneUpdate {
         menu_type: i32,
         title: String,
     },
+    OpenMountScreen {
+        container_id: i32,
+        columns: i32,
+        entity_id: i32,
+    },
+    MountHud {
+        jump_charge: Option<f32>,
+        hint: Option<String>,
+    },
     ContainerContent {
         container_id: i32,
         state_id: i32,
@@ -273,6 +282,7 @@ pub enum ClientWindowAction {
         is_open: bool,
         is_filtering: bool,
     },
+    OpenMountInventory,
     Respawn,
     SaveOptions(Box<ClientOptions>),
     SaveServerList(Vec<ServerListEntry>),
@@ -468,6 +478,15 @@ pub struct RemoteEntityVisual {
     pub effect_color: Option<[u8; 4]>,
     pub invisible: bool,
     pub glowing: bool,
+    pub paddle_left: bool,
+    pub paddle_right: bool,
+    pub fishing_biting: bool,
+    pub horse_tamed: bool,
+    pub horse_variant: i32,
+    pub has_saddle: bool,
+    pub horse_armor_item: u32,
+    pub has_chest: bool,
+    pub rope_target: Option<Vec3>,
 }
 
 pub type RemotePlayerVisual = RemoteEntityVisual;
@@ -700,6 +719,367 @@ pub fn build_scene_entities_particles_and_outline_mesh_with_cracks(
         }
         let yaw_rad = e.yaw_deg.to_radians();
         match e.entity_type {
+            generated_entities::id::FISHING_BOBBER => {
+                let dip = if e.fishing_biting { -0.09 } else { 0.0 };
+                let p = e.feet_pos + Vec3::new(0.0, dip, 0.0);
+                // White lower float + Crimson red upper cork
+                push_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    p,
+                    0.0,
+                    Vec3::new(-0.08, 0.0, -0.08),
+                    Vec3::new(0.08, 0.09, 0.08),
+                    [242, 244, 248, 255],
+                );
+                push_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    p,
+                    0.0,
+                    Vec3::new(-0.085, 0.09, -0.085),
+                    Vec3::new(0.085, 0.18, 0.085),
+                    if e.fishing_biting {
+                        [255, 76, 68, 255]
+                    } else {
+                        [212, 42, 38, 255]
+                    },
+                );
+            }
+            generated_entities::id::LEASH_KNOT => {
+                push_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    e.feet_pos,
+                    0.0,
+                    Vec3::new(-0.12, 0.0, -0.12),
+                    Vec3::new(0.12, 0.34, 0.12),
+                    [188, 146, 86, 255],
+                );
+            }
+            t if ground_data::is_boat_entity_type(t) => {
+                let hull_color: [u8; 4] = match t {
+                    generated_entities::id::SPRUCE_BOAT
+                    | generated_entities::id::SPRUCE_CHEST_BOAT => [116, 86, 48, 255],
+                    generated_entities::id::BIRCH_BOAT
+                    | generated_entities::id::BIRCH_CHEST_BOAT => [206, 192, 132, 255],
+                    generated_entities::id::JUNGLE_BOAT
+                    | generated_entities::id::JUNGLE_CHEST_BOAT => [168, 122, 86, 255],
+                    generated_entities::id::ACACIA_BOAT
+                    | generated_entities::id::ACACIA_CHEST_BOAT => [174, 96, 54, 255],
+                    generated_entities::id::CHERRY_BOAT
+                    | generated_entities::id::CHERRY_CHEST_BOAT => [226, 174, 178, 255],
+                    generated_entities::id::DARK_OAK_BOAT
+                    | generated_entities::id::DARK_OAK_CHEST_BOAT => [74, 48, 26, 255],
+                    generated_entities::id::MANGROVE_BOAT
+                    | generated_entities::id::MANGROVE_CHEST_BOAT => [124, 58, 52, 255],
+                    generated_entities::id::PALE_OAK_BOAT
+                    | generated_entities::id::PALE_OAK_CHEST_BOAT => [224, 218, 214, 255],
+                    _ => [162, 130, 78, 255],
+                };
+                let trim_color = [
+                    hull_color[0].saturating_sub(26),
+                    hull_color[1].saturating_sub(24),
+                    hull_color[2].saturating_sub(20),
+                    255,
+                ];
+                // Boat bottom + port/starboard/bow/stern walls
+                push_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    e.feet_pos,
+                    yaw_rad,
+                    Vec3::new(-0.62, 0.0, -0.82),
+                    Vec3::new(0.62, 0.14, 0.82),
+                    trim_color,
+                );
+                for &(mx0, mx1, mz0, mz1) in &[
+                    (-0.66, -0.52, -0.82, 0.82),
+                    (0.52, 0.66, -0.82, 0.82),
+                    (-0.52, 0.52, -0.86, -0.70),
+                    (-0.52, 0.52, 0.70, 0.86),
+                ] {
+                    push_oriented_box(
+                        &mut verts,
+                        &mut indices,
+                        e.feet_pos,
+                        yaw_rad,
+                        Vec3::new(mx0, 0.14, mz0),
+                        Vec3::new(mx1, 0.52, mz1),
+                        hull_color,
+                    );
+                }
+                // Left & Right Paddles (`DATA_ID_PADDLE_LEFT / RIGHT`)
+                let l_off = if e.paddle_left { 0.24 } else { 0.0 };
+                let r_off = if e.paddle_right { 0.24 } else { 0.0 };
+                push_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    e.feet_pos,
+                    yaw_rad,
+                    Vec3::new(-0.98, 0.26, -0.10 + l_off),
+                    Vec3::new(-0.56, 0.36, 0.48 + l_off),
+                    trim_color,
+                );
+                push_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    e.feet_pos,
+                    yaw_rad,
+                    Vec3::new(0.56, 0.26, -0.10 + r_off),
+                    Vec3::new(0.98, 0.36, 0.48 + r_off),
+                    trim_color,
+                );
+                if ground_data::is_chest_boat_entity_type(t) {
+                    push_oriented_box(
+                        &mut verts,
+                        &mut indices,
+                        e.feet_pos,
+                        yaw_rad,
+                        Vec3::new(-0.34, 0.16, -0.62),
+                        Vec3::new(0.34, 0.76, -0.02),
+                        [172, 122, 54, 255],
+                    );
+                }
+            }
+            t if ground_data::is_minecart_entity_type(t) => {
+                let iron = [92, 98, 108, 255];
+                let iron_dark = [58, 62, 70, 255];
+                // Bottom floor + 4 iron tub walls + 4 wheels
+                push_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    e.feet_pos,
+                    yaw_rad,
+                    Vec3::new(-0.46, 0.08, -0.54),
+                    Vec3::new(0.46, 0.20, 0.54),
+                    iron_dark,
+                );
+                for &(mx0, mx1, mz0, mz1) in &[
+                    (-0.48, -0.38, -0.54, 0.54),
+                    (0.38, 0.48, -0.54, 0.54),
+                    (-0.38, 0.38, -0.56, -0.46),
+                    (-0.38, 0.38, 0.46, 0.56),
+                ] {
+                    push_oriented_box(
+                        &mut verts,
+                        &mut indices,
+                        e.feet_pos,
+                        yaw_rad,
+                        Vec3::new(mx0, 0.20, mz0),
+                        Vec3::new(mx1, 0.68, mz1),
+                        iron,
+                    );
+                }
+                for &(wx, wz) in &[(-0.44, -0.36), (0.34, -0.36), (-0.44, 0.24), (0.34, 0.24)] {
+                    push_oriented_box(
+                        &mut verts,
+                        &mut indices,
+                        e.feet_pos,
+                        yaw_rad,
+                        Vec3::new(wx, 0.0, wz),
+                        Vec3::new(wx + 0.10, 0.14, wz + 0.14),
+                        [34, 36, 40, 255],
+                    );
+                }
+                match t {
+                    generated_entities::id::CHEST_MINECART => {
+                        push_oriented_box(
+                            &mut verts,
+                            &mut indices,
+                            e.feet_pos,
+                            yaw_rad,
+                            Vec3::new(-0.34, 0.22, -0.34),
+                            Vec3::new(0.34, 0.86, 0.34),
+                            [174, 122, 54, 255],
+                        );
+                    }
+                    generated_entities::id::FURNACE_MINECART => {
+                        push_oriented_box(
+                            &mut verts,
+                            &mut indices,
+                            e.feet_pos,
+                            yaw_rad,
+                            Vec3::new(-0.34, 0.22, -0.34),
+                            Vec3::new(0.34, 0.86, 0.34),
+                            [116, 118, 124, 255],
+                        );
+                    }
+                    generated_entities::id::TNT_MINECART => {
+                        push_oriented_box(
+                            &mut verts,
+                            &mut indices,
+                            e.feet_pos,
+                            yaw_rad,
+                            Vec3::new(-0.34, 0.22, -0.34),
+                            Vec3::new(0.34, 0.86, 0.34),
+                            [210, 58, 48, 255],
+                        );
+                    }
+                    generated_entities::id::HOPPER_MINECART => {
+                        push_oriented_box(
+                            &mut verts,
+                            &mut indices,
+                            e.feet_pos,
+                            yaw_rad,
+                            Vec3::new(-0.36, 0.22, -0.36),
+                            Vec3::new(0.36, 0.82, 0.36),
+                            [66, 68, 76, 255],
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            t if ground_data::is_equine_entity_type(t) => {
+                let coat: [u8; 4] = match t {
+                    generated_entities::id::DONKEY => [128, 118, 108, 255],
+                    generated_entities::id::MULE => [116, 78, 52, 255],
+                    generated_entities::id::SKELETON_HORSE => [212, 212, 204, 255],
+                    generated_entities::id::ZOMBIE_HORSE => [94, 134, 72, 255],
+                    _ => match e.horse_variant & 0xFF {
+                        0 => [238, 238, 240, 255],
+                        1 => [214, 184, 138, 255],
+                        2 => [164, 92, 50, 255],
+                        3 => [112, 74, 42, 255],
+                        4 => [42, 42, 46, 255],
+                        5 => [168, 168, 174, 255],
+                        _ => [68, 46, 32, 255],
+                    },
+                };
+                let mane = [
+                    coat[0].saturating_sub(36),
+                    coat[1].saturating_sub(34),
+                    coat[2].saturating_sub(30),
+                    255,
+                ];
+                let bs = if e.is_baby { 0.56f32 } else { 1.0 };
+                // 4 tall equine legs
+                for &(lx, lz) in &[(-0.24, -0.58), (0.10, -0.58), (-0.24, 0.42), (0.10, 0.42)] {
+                    push_oriented_box(
+                        &mut verts,
+                        &mut indices,
+                        e.feet_pos,
+                        yaw_rad,
+                        Vec3::new(lx * bs, 0.0, lz * bs),
+                        Vec3::new((lx + 0.14) * bs, 0.72 * bs, (lz + 0.14) * bs),
+                        mane,
+                    );
+                }
+                // Equine torso
+                push_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    e.feet_pos,
+                    yaw_rad,
+                    Vec3::new(-0.30 * bs, 0.70 * bs, -0.66 * bs),
+                    Vec3::new(0.30 * bs, 1.32 * bs, 0.64 * bs),
+                    coat,
+                );
+                // Neck + Elongated Head + Ears
+                push_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    e.feet_pos,
+                    yaw_rad,
+                    Vec3::new(-0.18 * bs, 1.16 * bs, 0.36 * bs),
+                    Vec3::new(0.18 * bs, 1.72 * bs, 0.72 * bs),
+                    coat,
+                );
+                push_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    e.feet_pos,
+                    yaw_rad,
+                    Vec3::new(-0.18 * bs, 1.56 * bs, 0.48 * bs),
+                    Vec3::new(0.18 * bs, 1.94 * bs, 1.06 * bs),
+                    coat,
+                );
+                // Ears (longer for Donkey/Mule)
+                let ear_h = if matches!(
+                    t,
+                    generated_entities::id::DONKEY | generated_entities::id::MULE
+                ) {
+                    2.22
+                } else {
+                    2.08
+                };
+                for &ex in &[-0.16f32, 0.06] {
+                    push_oriented_box(
+                        &mut verts,
+                        &mut indices,
+                        e.feet_pos,
+                        yaw_rad,
+                        Vec3::new(ex * bs, 1.92 * bs, 0.50 * bs),
+                        Vec3::new((ex + 0.09) * bs, ear_h * bs, 0.60 * bs),
+                        mane,
+                    );
+                }
+                // Mane & Tail
+                push_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    e.feet_pos,
+                    yaw_rad,
+                    Vec3::new(-0.07 * bs, 1.24 * bs, 0.28 * bs),
+                    Vec3::new(0.07 * bs, 1.96 * bs, 0.44 * bs),
+                    mane,
+                );
+                push_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    e.feet_pos,
+                    yaw_rad,
+                    Vec3::new(-0.07 * bs, 0.66 * bs, -0.82 * bs),
+                    Vec3::new(0.07 * bs, 1.24 * bs, -0.66 * bs),
+                    mane,
+                );
+                // Leather Saddle
+                if e.has_saddle {
+                    push_oriented_box(
+                        &mut verts,
+                        &mut indices,
+                        e.feet_pos,
+                        yaw_rad,
+                        Vec3::new(-0.32 * bs, 1.18 * bs, -0.22 * bs),
+                        Vec3::new(0.32 * bs, 1.38 * bs, 0.24 * bs),
+                        [142, 68, 32, 255],
+                    );
+                }
+                // Horse Armor Barding
+                if e.horse_armor_item > 0 {
+                    let armor_rgba = match e.horse_armor_item {
+                        generated_items::id::COPPER_HORSE_ARMOR => [212, 126, 78, 255],
+                        generated_items::id::IRON_HORSE_ARMOR => [210, 216, 224, 255],
+                        generated_items::id::GOLDEN_HORSE_ARMOR => [246, 212, 68, 255],
+                        generated_items::id::DIAMOND_HORSE_ARMOR => [74, 232, 222, 255],
+                        generated_items::id::NETHERITE_HORSE_ARMOR => [66, 58, 66, 255],
+                        _ => [146, 94, 52, 255],
+                    };
+                    push_oriented_box(
+                        &mut verts,
+                        &mut indices,
+                        e.feet_pos,
+                        yaw_rad,
+                        Vec3::new(-0.33 * bs, 0.84 * bs, -0.64 * bs),
+                        Vec3::new(0.33 * bs, 1.34 * bs, 0.66 * bs),
+                        armor_rgba,
+                    );
+                }
+                // Donkey / Mule Chest Saddlebags
+                if e.has_chest {
+                    for &cx in &[-0.44f32, 0.30] {
+                        push_oriented_box(
+                            &mut verts,
+                            &mut indices,
+                            e.feet_pos,
+                            yaw_rad,
+                            Vec3::new(cx * bs, 0.80 * bs, -0.52 * bs),
+                            Vec3::new((cx + 0.14) * bs, 1.24 * bs, -0.10 * bs),
+                            [168, 120, 58, 255],
+                        );
+                    }
+                }
+            }
             generated_entities::id::ARROW => {
                 let fletching = e.effect_color.unwrap_or([246, 248, 252, 255]);
                 // 3D wooden shaft + steel arrowhead + tinted/white feather fletching!
@@ -1167,6 +1547,39 @@ pub fn build_scene_entities_particles_and_outline_mesh_with_cracks(
                     Vec3::new(-0.25, 1.35 - crouch_drop, -0.25),
                     Vec3::new(0.25, 1.85 - crouch_drop, 0.25),
                     skin,
+                );
+            }
+        }
+
+        // Phase 20: 3D Connecting Rope (Fishing Line from bobber to hand / Leash from mob to holder)
+        if let Some(target) = e.rope_target {
+            let is_fishing = e.entity_type == generated_entities::id::FISHING_BOBBER;
+            let start = e.feet_pos + Vec3::new(0.0, if is_fishing { 0.16 } else { 0.85 }, 0.0);
+            let color = if is_fishing {
+                [42, 46, 52, 255]
+            } else {
+                [192, 150, 88, 255]
+            };
+            let segments = 6usize;
+            for i in 0..segments {
+                let t0 = (i as f32) / (segments as f32);
+                let t1 = ((i + 1) as f32) / (segments as f32);
+                let sag0 = (t0 * std::f32::consts::PI).sin() * if is_fishing { 0.22 } else { 0.18 };
+                let sag1 = (t1 * std::f32::consts::PI).sin() * if is_fishing { 0.22 } else { 0.18 };
+                let p0 = start.lerp(target, t0) - Vec3::new(0.0, sag0, 0.0);
+                let p1 = start.lerp(target, t1) - Vec3::new(0.0, sag1, 0.0);
+                let mid = (p0 + p1) * 0.5;
+                let half = ((p1 - p0).length() * 0.5).max(0.04);
+                let d = (p1 - p0).normalize_or_zero();
+                let seg_yaw = d.x.atan2(d.z);
+                push_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    mid,
+                    seg_yaw,
+                    Vec3::new(-0.025, -0.025, -half),
+                    Vec3::new(0.025, 0.025, half),
+                    color,
                 );
             }
         }
@@ -2252,6 +2665,8 @@ impl VoxelRenderer {
             armor_points: progression.total_armor_points(),
             xp_level: progression.xp_level,
             xp_progress: progression.xp_progress,
+            mount_jump_charge: None,
+            mount_hint: None,
             day_time_ticks: initial_day_time,
             hand_swing: 0.0,
             survival_physics: initial_survival,
@@ -4691,6 +5106,18 @@ impl ApplicationHandler for VoxelApp {
                                 self.set_cursor_locked(true);
                                 return;
                             }
+                            if self
+                                .renderer
+                                .as_ref()
+                                .is_some_and(|r| r.hud_model.mount_jump_charge.is_some())
+                                && !self.paused
+                                && !self.inventory_open
+                                && !self.chat_open
+                                && let Some(b) = &self.bridge
+                            {
+                                let _ = b.action_tx.send(ClientWindowAction::OpenMountInventory);
+                                return;
+                            }
                             self.inventory_open = !self.inventory_open;
                             self.set_cursor_locked(!self.inventory_open);
                             self.pressed_keys.clear();
@@ -4959,6 +5386,43 @@ impl ApplicationHandler for VoxelApp {
                                     c.anvil_rename_focused = false;
                                     c.hovered_slot = None;
                                     unlock_cursor = true;
+                                    hud_dirty = true;
+                                }
+                            }
+                            RenderSceneUpdate::OpenMountScreen {
+                                container_id,
+                                columns,
+                                entity_id: _,
+                            } => {
+                                if let Some(r) = &mut self.renderer {
+                                    self.paused = false;
+                                    self.inventory_open = false;
+                                    self.chat_open = false;
+                                    self.pressed_keys.clear();
+                                    let cols = columns.clamp(0, 5) as u8;
+                                    let menu = ContainerMenuKind::Mount { columns: cols };
+                                    let c = &mut r.hud_mut().container;
+                                    c.open = true;
+                                    c.container_id = container_id;
+                                    c.state_id = 0;
+                                    c.menu = menu;
+                                    c.title = if cols > 0 {
+                                        "DONKEY / MULE CHEST".to_owned()
+                                    } else {
+                                        "HORSE INVENTORY".to_owned()
+                                    };
+                                    c.slots = vec![UiSlotDisplay::default(); menu.total_slots()];
+                                    c.carried = UiSlotDisplay::default();
+                                    c.hovered_slot = None;
+                                    unlock_cursor = true;
+                                    hud_dirty = true;
+                                }
+                            }
+                            RenderSceneUpdate::MountHud { jump_charge, hint } => {
+                                if let Some(r) = &mut self.renderer {
+                                    let hud = r.hud_mut();
+                                    hud.mount_jump_charge = jump_charge;
+                                    hud.mount_hint = hint;
                                     hud_dirty = true;
                                 }
                             }
@@ -5713,6 +6177,38 @@ mod tests {
                     feet_pos: Vec3::new(6.0, 0.0, 0.0),
                     yaw_deg: 270.0,
                     sneaking: false,
+                    ..Default::default()
+                },
+                RemoteEntityVisual {
+                    entity_id: 5,
+                    entity_type: generated_entities::id::OAK_BOAT,
+                    feet_pos: Vec3::new(8.0, 0.0, 0.0),
+                    paddle_left: true,
+                    paddle_right: false,
+                    ..Default::default()
+                },
+                RemoteEntityVisual {
+                    entity_id: 6,
+                    entity_type: generated_entities::id::MINECART,
+                    feet_pos: Vec3::new(10.0, 0.0, 0.0),
+                    ..Default::default()
+                },
+                RemoteEntityVisual {
+                    entity_id: 7,
+                    entity_type: generated_entities::id::HORSE,
+                    feet_pos: Vec3::new(12.0, 0.0, 0.0),
+                    horse_tamed: true,
+                    has_saddle: true,
+                    horse_armor_item: generated_items::id::DIAMOND_HORSE_ARMOR,
+                    rope_target: Some(Vec3::new(14.0, 1.2, 0.0)),
+                    ..Default::default()
+                },
+                RemoteEntityVisual {
+                    entity_id: 8,
+                    entity_type: generated_entities::id::FISHING_BOBBER,
+                    feet_pos: Vec3::new(14.0, 0.0, 2.0),
+                    fishing_biting: true,
+                    rope_target: Some(Vec3::new(12.0, 1.4, 0.0)),
                     ..Default::default()
                 },
             ],

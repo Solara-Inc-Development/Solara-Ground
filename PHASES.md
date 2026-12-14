@@ -1,6 +1,6 @@
 # PHASES.md — Solara-Ground Development Phases (`Phase 0` – `Phase 45`)
 
-> **Overall Progress:** `20 / 46` Phases (`Stage 0`, `Stage 1`, and `Phase 19` Complete; `Phases 20–45` Planned)  
+> **Overall Progress:** `21 / 46` Phases (`Stage 0`, `Stage 1`, and `Phases 19–20` Complete; `Phases 21–45` Planned)  
 > **Structure:** `7` Stages (`Stage 0` – `Stage 6`) — **Playable-First**: Stage 1 delivers a fully playable client before later stages add more content.  
 > **Target:** Complete, optimized Vanilla Minecraft: Java Edition `26.3` (`777`) client
 
@@ -39,9 +39,9 @@
 
 | Phase | Title | Status |
 | :--- | :--- | :--- |
-| **Phase 19** | Brewing Stand GUI, All `40` Effect Icons, Splash/Lingering Clouds & Tipped Arrows | **Completed** (2026-12-15) |
-| **Phase 20** | Boat, Minecart & Rail Meshes, Mount Controls/Camera, Leads & 3D Fishing Bobber + Line | Planned (next, on approval) |
-| **Phase 21** | Nether Portal Shader & Transition, Nether Fog/Lighting & Biome Particles | Planned |
+| **Phase 19** | Brewing Stand GUI, All `40` Effect Icons, Splash/Lingering Clouds & Tipped Arrows | **Completed** (`a6bd223`) |
+| **Phase 20** | Boat, Minecart & Rail Meshes, Mount Controls/Camera, Leads & 3D Fishing Bobber + Line | **Completed** (2026-12-15) |
+| **Phase 21** | Nether Portal Shader & Transition, Nether Fog/Lighting & Biome Particles | Planned (next, on approval) |
 | **Phase 22** | Wither Model + Bossbar, Nether Mob Models, Smithing GUI + Armor Trims & Beacon Beam | Planned |
 | **Phase 23** | End Starfield Sky, Multi-Part **Ender Dragon** Rig, End Crystal Beams & Death Rays | Planned |
 | **Phase 24** | Shulker Animations, Shulker Box GUI, **Elytra Flight Camera + Wing Animation** & Fireworks | Planned |

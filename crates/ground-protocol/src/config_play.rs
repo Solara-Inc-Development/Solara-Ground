@@ -556,6 +556,13 @@ pub struct EntityMetadataUpdate {
     pub cloud_color: Option<i32>,
     pub arrow_effect_color: Option<i32>,
     pub item_potion: Option<(u32, Option<u8>)>,
+    pub paddle_left: Option<bool>,
+    pub paddle_right: Option<bool>,
+    pub fishing_biting: Option<bool>,
+    pub hooked_entity_id: Option<i32>,
+    pub horse_tamed: Option<bool>,
+    pub horse_variant: Option<i32>,
+    pub horse_has_chest: Option<bool>,
 }
 
 /// Bitfield flags for MC `26.3` `ServerboundPlayerInputPacket` (`c2s::PLAYER_INPUT = 0x2B`).
@@ -624,6 +631,43 @@ pub fn encode_container_button_click(container_id: i32, button_id: i32) -> Vec<u
     let mut w = PacketWriter::with_capacity(10);
     w.write_varint(container_id);
     w.write_varint(button_id);
+    w.into_inner()
+}
+
+/// MC `26.3` `ServerboundPlayerCommandPacket.Action` ordinal constants (`c2s::PLAYER_COMMAND = 0x2A`).
+pub mod player_command_action {
+    pub const STOP_SLEEPING: i32 = 2;
+    pub const START_RIDING_JUMP: i32 = 3;
+    pub const STOP_RIDING_JUMP: i32 = 4;
+    pub const OPEN_INVENTORY: i32 = 5;
+}
+
+/// Encodes MC `26.3` `ServerboundMoveVehiclePacket` (`c2s::MOVE_VEHICLE = 0x22`).
+pub fn encode_move_vehicle(pos: [f64; 3], y_rot: f32, x_rot: f32, on_ground: bool) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(36);
+    w.write_f64(pos[0]);
+    w.write_f64(pos[1]);
+    w.write_f64(pos[2]);
+    w.write_f32(y_rot);
+    w.write_f32(x_rot);
+    w.write_bool(on_ground);
+    w.into_inner()
+}
+
+/// Encodes MC `26.3` `ServerboundPaddleBoatPacket` (`c2s::PADDLE_BOAT = 0x23`).
+pub fn encode_paddle_boat(left: bool, right: bool) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(2);
+    w.write_bool(left);
+    w.write_bool(right);
+    w.into_inner()
+}
+
+/// Encodes MC `26.3` `ServerboundPlayerCommandPacket` (`c2s::PLAYER_COMMAND = 0x2A`).
+pub fn encode_player_command(entity_id: i32, action: i32, data: i32) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(15);
+    w.write_varint(entity_id);
+    w.write_varint(action);
+    w.write_varint(data);
     w.into_inner()
 }
 
@@ -1143,6 +1187,35 @@ pub enum PlayServerEvent {
         cloud_color: Option<u32>,
         arrow_effect_color: Option<i32>,
         item_potion: Option<u8>,
+        paddle_left: Option<bool>,
+        paddle_right: Option<bool>,
+        fishing_biting: Option<bool>,
+        hooked_entity_id: Option<i32>,
+        horse_tamed: Option<bool>,
+        horse_variant: Option<i32>,
+        horse_has_chest: Option<bool>,
+    },
+    MountScreenOpen {
+        container_id: i32,
+        columns: i32,
+        entity_id: i32,
+    },
+    MoveVehicle {
+        pos: [f64; 3],
+        yaw_deg: f32,
+        pitch_deg: f32,
+    },
+    SetEntityLink {
+        entity_id: i32,
+        holder_entity_id: i32,
+    },
+    SetEquipment {
+        entity_id: i32,
+        slots: Vec<(u8, DecodedItemStack)>,
+    },
+    SetPassengers {
+        vehicle_id: i32,
+        passengers: Vec<i32>,
     },
     EntityEvent {
         entity_id: i32,
@@ -1382,6 +1455,65 @@ pub async fn read_next_play_event(conn: &mut ClientConnection) -> ProtocolResult
                     title,
                 });
             }
+            s2c::MOUNT_SCREEN_OPEN => {
+                let mut r = PacketReader::new(&payload);
+                let container_id = r.read_varint()?;
+                let columns = r.read_varint()?;
+                let entity_id = r.read_i32()?;
+                return Ok(PlayServerEvent::MountScreenOpen {
+                    container_id,
+                    columns,
+                    entity_id,
+                });
+            }
+            s2c::MOVE_VEHICLE => {
+                let mut r = PacketReader::new(&payload);
+                let pos = [r.read_f64()?, r.read_f64()?, r.read_f64()?];
+                let yaw_deg = r.read_f32()?;
+                let pitch_deg = r.read_f32()?;
+                return Ok(PlayServerEvent::MoveVehicle {
+                    pos,
+                    yaw_deg,
+                    pitch_deg,
+                });
+            }
+            s2c::SET_ENTITY_LINK => {
+                let mut r = PacketReader::new(&payload);
+                let entity_id = r.read_i32()?;
+                let holder_entity_id = r.read_i32()?;
+                return Ok(PlayServerEvent::SetEntityLink {
+                    entity_id,
+                    holder_entity_id,
+                });
+            }
+            s2c::SET_EQUIPMENT => {
+                let mut r = PacketReader::new(&payload);
+                let entity_id = r.read_varint()?;
+                let mut slots = Vec::new();
+                for _ in 0..8 {
+                    let b = r.read_u8()?;
+                    let slot_id = b & 0x7F;
+                    let item = read_optional_item_stack_full(&mut r)?;
+                    slots.push((slot_id, item));
+                    if (b & 0x80) == 0 {
+                        break;
+                    }
+                }
+                return Ok(PlayServerEvent::SetEquipment { entity_id, slots });
+            }
+            s2c::SET_PASSENGERS => {
+                let mut r = PacketReader::new(&payload);
+                let vehicle_id = r.read_varint()?;
+                let count = r.read_usize_bounded(64)?;
+                let mut passengers = Vec::with_capacity(count);
+                for _ in 0..count {
+                    passengers.push(r.read_varint()?);
+                }
+                return Ok(PlayServerEvent::SetPassengers {
+                    vehicle_id,
+                    passengers,
+                });
+            }
             s2c::CONTAINER_SET_CONTENT => {
                 let mut r = PacketReader::new(&payload);
                 let container_id = r.read_varint()?;
@@ -1521,6 +1653,13 @@ pub async fn read_next_play_event(conn: &mut ClientConnection) -> ProtocolResult
                         cloud_color: meta.cloud_color.map(|c| c as u32),
                         arrow_effect_color: meta.arrow_effect_color,
                         item_potion: meta.item_potion.and_then(|(_, p)| p),
+                        paddle_left: meta.paddle_left,
+                        paddle_right: meta.paddle_right,
+                        fishing_biting: meta.fishing_biting,
+                        hooked_entity_id: meta.hooked_entity_id,
+                        horse_tamed: meta.horse_tamed,
+                        horse_variant: meta.horse_variant,
+                        horse_has_chest: meta.horse_has_chest,
                     });
                 }
                 return Ok(PlayServerEvent::Other(pkt_id));
@@ -1782,8 +1921,9 @@ pub fn decode_entity_metadata_ext(r: &mut PacketReader<'_>) -> Option<EntityMeta
                     out.glowing |= (b & 0x40) != 0;
                     saw_any = true;
                 } else if index == 18 {
-                    // Sheep DATA_WOOL_ID (bit 0x10 = sheared)
+                    // Sheep DATA_WOOL_ID (0x10 sheared) or AbstractHorse DATA_ID_FLAGS (0x02 tame)
                     out.sheared = Some((b & 0x10) != 0);
+                    out.horse_tamed = Some((b & 0x02) != 0);
                     saw_any = true;
                 }
             }
@@ -1799,12 +1939,17 @@ pub fn decode_entity_metadata_ext(r: &mut PacketReader<'_>) -> Option<EntityMeta
                     }
                     saw_any = true;
                 } else if index == 8 && serializer_id == 1 {
-                    // ExperienceOrb DATA_VALUE
+                    // ExperienceOrb DATA_VALUE OR FishingHook DATA_HOOKED_ENTITY (id + 1)
                     out.xp_value = Some(v);
+                    out.hooked_entity_id = Some(if v > 0 { v - 1 } else { 0 });
                     saw_any = true;
                 } else if index == 11 && serializer_id == 1 {
                     // Arrow ID_EFFECT_COLOR
                     out.arrow_effect_color = Some(v);
+                    saw_any = true;
+                } else if index == 19 && serializer_id == 1 {
+                    // Horse DATA_ID_TYPE_VARIANT
+                    out.horse_variant = Some(v);
                     saw_any = true;
                 }
             }
@@ -1828,12 +1973,23 @@ pub fn decode_entity_metadata_ext(r: &mut PacketReader<'_>) -> Option<EntityMeta
                 // BOOLEAN
                 let b = r.read_bool().ok()?;
                 if index == 9 {
-                    // AreaEffectCloud DATA_WAITING
+                    // AreaEffectCloud DATA_WAITING or FishingHook DATA_BITING
                     out.cloud_waiting = Some(b);
+                    out.fishing_biting = Some(b);
+                    saw_any = true;
+                } else if index == 11 {
+                    out.paddle_left = Some(b);
+                    saw_any = true;
+                } else if index == 12 {
+                    out.paddle_right = Some(b);
                     saw_any = true;
                 } else if index == 16 {
                     // AgeableMob DATA_BABY_ID
                     out.is_baby = Some(b);
+                    saw_any = true;
+                } else if index == 19 {
+                    // AbstractChestedHorse DATA_ID_CHEST
+                    out.horse_has_chest = Some(b);
                     saw_any = true;
                 }
             }
@@ -1883,6 +2039,9 @@ pub struct InitialPlayBootstrap {
     pub initial_inventory_damage: [u16; 40],
     pub initial_inventory_full: Vec<DecodedItemStack>,
     pub initial_entity_metadata: Vec<(i32, EntityMetadataUpdate)>,
+    pub initial_entity_links: Vec<(i32, i32)>,
+    pub initial_entity_equipment: Vec<(i32, Vec<(u8, DecodedItemStack)>)>,
+    pub initial_passengers: Vec<(i32, Vec<i32>)>,
     pub initial_xp: (f32, i32, i32),
 }
 
@@ -1898,6 +2057,9 @@ pub async fn bootstrap_play_session(
     let mut initial_players = Vec::new();
     let mut initial_entities = Vec::new();
     let mut initial_entity_metadata = Vec::new();
+    let mut initial_entity_links = Vec::new();
+    let mut initial_entity_equipment = Vec::new();
+    let mut initial_passengers = Vec::new();
     let mut initial_health = (20.0f32, 20i32);
     let mut initial_day_time = 1000i64;
     let mut initial_inventory = [(0u32, 0u8); 40];
@@ -1969,6 +2131,43 @@ pub async fn bootstrap_play_session(
                     initial_entity_metadata.push((eid, meta));
                 }
             }
+            s2c::SET_ENTITY_LINK => {
+                let mut r = PacketReader::new(&payload);
+                if let (Ok(eid), Ok(hid)) = (r.read_i32(), r.read_i32()) {
+                    initial_entity_links.push((eid, hid));
+                }
+            }
+            s2c::SET_EQUIPMENT => {
+                let mut r = PacketReader::new(&payload);
+                if let Ok(eid) = r.read_varint() {
+                    let mut slots = Vec::new();
+                    for _ in 0..8 {
+                        let Ok(b) = r.read_u8() else {
+                            break;
+                        };
+                        let Ok(item) = read_optional_item_stack_full(&mut r) else {
+                            break;
+                        };
+                        slots.push((b & 0x7F, item));
+                        if (b & 0x80) == 0 {
+                            break;
+                        }
+                    }
+                    initial_entity_equipment.push((eid, slots));
+                }
+            }
+            s2c::SET_PASSENGERS => {
+                let mut r = PacketReader::new(&payload);
+                if let (Ok(vid), Ok(cnt)) = (r.read_varint(), r.read_usize_bounded(64)) {
+                    let mut pass = Vec::with_capacity(cnt);
+                    for _ in 0..cnt {
+                        if let Ok(pid) = r.read_varint() {
+                            pass.push(pid);
+                        }
+                    }
+                    initial_passengers.push((vid, pass));
+                }
+            }
             s2c::SET_PLAYER_INVENTORY => {
                 let mut r = PacketReader::new(&payload);
                 let (slot, item) = decode_set_player_inventory_slot_full(&mut r)?;
@@ -2005,6 +2204,9 @@ pub async fn bootstrap_play_session(
                     initial_inventory_damage,
                     initial_inventory_full,
                     initial_entity_metadata,
+                    initial_entity_links,
+                    initial_entity_equipment,
+                    initial_passengers,
                     initial_xp,
                 });
             }
@@ -2254,5 +2456,51 @@ mod tests {
         assert_eq!(cmeta.cloud_radius, Some(3.0));
         assert_eq!(cmeta.cloud_waiting, Some(false));
         assert_eq!(cmeta.cloud_color, Some(0xFF33_EBFFu32 as i32));
+
+        // Phase 20: MoveVehicle, PaddleBoat, PlayerCommand, Boat/Horse/FishingHook metadata
+        let mv = encode_move_vehicle([10.5, -59.0, 4.25], 90.0, 0.0, true);
+        let mut mvr = PacketReader::new(&mv);
+        assert_eq!(mvr.read_f64().unwrap(), 10.5);
+        assert_eq!(mvr.read_f64().unwrap(), -59.0);
+        assert_eq!(mvr.read_f64().unwrap(), 4.25);
+        assert!((mvr.read_f32().unwrap() - 90.0).abs() < 1e-6);
+        assert!(mvr.read_f32().unwrap().abs() < 1e-6);
+        assert!(mvr.read_bool().unwrap());
+
+        assert_eq!(encode_paddle_boat(true, false), vec![1, 0]);
+        let pc = encode_player_command(7, player_command_action::OPEN_INVENTORY, 0);
+        let mut pcr = PacketReader::new(&pc);
+        assert_eq!(pcr.read_varint().unwrap(), 7);
+        assert_eq!(pcr.read_varint().unwrap(), 5);
+        assert_eq!(pcr.read_varint().unwrap(), 0);
+
+        let mut bw = PacketWriter::new();
+        bw.write_u8(11);
+        bw.write_varint(8);
+        bw.write_bool(true);
+        bw.write_u8(12);
+        bw.write_varint(8);
+        bw.write_bool(false);
+        bw.write_u8(0xFF);
+        let mut br = PacketReader::new(bw.as_slice());
+        let bmeta = decode_entity_metadata_ext(&mut br).unwrap();
+        assert_eq!(bmeta.paddle_left, Some(true));
+        assert_eq!(bmeta.paddle_right, Some(false));
+
+        let mut hw = PacketWriter::new();
+        hw.write_u8(16);
+        hw.write_varint(8);
+        hw.write_bool(false);
+        hw.write_u8(18);
+        hw.write_varint(0);
+        hw.write_u8(0x02);
+        hw.write_u8(19);
+        hw.write_varint(1);
+        hw.write_varint(258);
+        hw.write_u8(0xFF);
+        let mut hr = PacketReader::new(hw.as_slice());
+        let hmeta = decode_entity_metadata_ext(&mut hr).unwrap();
+        assert_eq!(hmeta.horse_tamed, Some(true));
+        assert_eq!(hmeta.horse_variant, Some(258));
     }
 }

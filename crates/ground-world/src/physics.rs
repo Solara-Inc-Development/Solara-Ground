@@ -119,6 +119,10 @@ impl ClientWorldMap {
                 | "carrots"
                 | "potatoes"
                 | "beetroots"
+                | "rail"
+                | "powered_rail"
+                | "detector_rail"
+                | "activator_rail"
         ) {
             return false;
         }

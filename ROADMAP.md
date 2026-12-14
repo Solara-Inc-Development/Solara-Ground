@@ -21,9 +21,10 @@ See [PHASES.md](./PHASES.md) for the per-phase table.
 - Title screen with Singleplayer (runs a local server) and Multiplayer, full options menu, `F3` debug screen.
 - Enchanting/Anvil/Grindstone screens, glint shader, XP orbs, crop stages & baby mob scaling.
 
-## Stage 2: Beat-the-Game Progression (`Phases 19–25`) — IN PROGRESS (`Phase 19` DONE)
+## Stage 2: Beat-the-Game Progression (`Phases 19–25`) — IN PROGRESS (`Phases 19–20` DONE)
 - [x] **Phase 19:** Brewing UI, all `40` effect icons, splash/lingering potion clouds & tipped arrows.
-- [ ] **Phases 20–25:** Boats, minecarts, mounts, fishing, Nether visuals, Wither, smithing & trims, beacon beams, End sky, **Ender Dragon**, shulkers, **Elytra flight**, Advancements, statistics, Hardcore & Spectator.
+- [x] **Phase 20:** Boats/Chest Boats, Minecarts & Rail meshes, Equine mounts/controls/jump bar/Chest UI, Leads & 3D Fishing Bobber + Line.
+- [ ] **Phases 21–25:** Nether visuals, Wither, smithing & trims, beacon beams, End sky, **Ender Dragon**, shulkers, **Elytra flight**, Advancements, statistics, Hardcore & Spectator.
 
 ## Stage 3: Redstone Visuals (`Phases 26–29`)
 - Redstone wire connections/tinting, component states, piston animation, hopper/dispenser/crafter screens, TNT & explosions, falling blocks, armor stands.

@@ -133,6 +133,9 @@ pub enum ContainerMenuKind {
     Enchantment,
     Anvil,
     Grindstone,
+    Mount {
+        columns: u8,
+    },
 }
 
 impl ContainerMenuKind {
@@ -162,6 +165,7 @@ impl ContainerMenuKind {
             Self::Anvil | Self::Grindstone | Self::Furnace | Self::Smoker | Self::BlastFurnace => {
                 39
             }
+            Self::Mount { columns } => 2 + (columns as usize) * 3 + 36,
         }
     }
 }
@@ -416,6 +420,29 @@ pub fn container_slot_rects(sw: f32, sh: f32, menu: ContainerMenuKind) -> Vec<(u
             out.push((4, [gx + 28.0, py + 36.0, cell, cell])); // top-left fuel
             py + 168.0
         }
+        ContainerMenuKind::Mount { columns } => {
+            let cy = py + 38.0;
+            out.push((0, [gx, cy, cell, cell])); // saddle slot
+            out.push((1, [gx, cy + 44.0, cell, cell])); // horse armor slot
+            let cols = (columns as usize).min(5);
+            if cols > 0 {
+                let cx0 = gx + 150.0;
+                for row in 0..3usize {
+                    for col in 0..cols {
+                        out.push((
+                            2 + row * cols + col,
+                            [
+                                cx0 + (col as f32) * (cell + gap),
+                                cy + (row as f32) * (cell + gap),
+                                cell,
+                                cell,
+                            ],
+                        ));
+                    }
+                }
+            }
+            py + 168.0
+        }
         ContainerMenuKind::Furnace
         | ContainerMenuKind::Smoker
         | ContainerMenuKind::BlastFurnace => {
@@ -478,6 +505,7 @@ pub fn container_slot_rects(sw: f32, sh: f32, menu: ContainerMenuKind) -> Vec<(u
         | ContainerMenuKind::Furnace
         | ContainerMenuKind::Smoker
         | ContainerMenuKind::BlastFurnace => 3,
+        ContainerMenuKind::Mount { columns } => 2 + (columns as usize) * 3,
     };
     for row in 0..3usize {
         for col in 0..9usize {
@@ -774,6 +802,8 @@ pub struct HudModel {
     pub armor_points: u8,
     pub xp_level: i32,
     pub xp_progress: f32,
+    pub mount_jump_charge: Option<f32>,
+    pub mount_hint: Option<String>,
     pub day_time_ticks: i64,
     pub hand_swing: f32,
     pub survival_physics: bool,
@@ -814,6 +844,8 @@ impl Default for HudModel {
             armor_points: 0,
             xp_level: 0,
             xp_progress: 0.0,
+            mount_jump_charge: None,
+            mount_hint: None,
             day_time_ticks: 1000,
             hand_swing: 0.0,
             survival_physics: true,
@@ -1250,35 +1282,66 @@ pub fn build_full_ui_vertices(m: &HudModel) -> Vec<UiVertex> {
         }
     }
 
-    // Green Experience Progress Bar + XP Level Counter right above Hotbar
+    // Mount Jump Charge Bar (replaces XP bar while riding Horse/Donkey/Mule) or XP Bar
     let xp_bar_y = bar_y - 12.0;
-    push_rect_px(
-        &mut out,
-        sw,
-        sh,
-        [bar_x, xp_bar_y, total_w, 5.0],
-        [20, 32, 22, 215],
-    );
-    let fill_w = (total_w * m.xp_progress.clamp(0.0, 1.0)).floor();
-    if fill_w > 0.0 {
+    if let Some(jump_charge) = m.mount_jump_charge {
         push_rect_px(
             &mut out,
             sw,
             sh,
-            [bar_x, xp_bar_y, fill_w, 5.0],
-            [118, 246, 92, 255],
+            [bar_x, xp_bar_y, total_w, 6.0],
+            [24, 24, 34, 225],
         );
+        let clamped = jump_charge.clamp(0.0, 1.0);
+        let fill_w = (total_w * clamped).floor();
+        if fill_w > 0.0 {
+            let color = if clamped >= 0.85 {
+                [246, 206, 62, 255]
+            } else {
+                [92, 232, 168, 255]
+            };
+            push_rect_px(&mut out, sw, sh, [bar_x, xp_bar_y, fill_w, 6.0], color);
+        }
+    } else {
+        push_rect_px(
+            &mut out,
+            sw,
+            sh,
+            [bar_x, xp_bar_y, total_w, 5.0],
+            [20, 32, 22, 215],
+        );
+        let fill_w = (total_w * m.xp_progress.clamp(0.0, 1.0)).floor();
+        if fill_w > 0.0 {
+            push_rect_px(
+                &mut out,
+                sw,
+                sh,
+                [bar_x, xp_bar_y, fill_w, 5.0],
+                [118, 246, 92, 255],
+            );
+        }
+        if m.xp_level > 0 {
+            let lvl_str = m.xp_level.to_string();
+            let lx = cx - (lvl_str.len() as f32) * 5.5;
+            push_text_px(
+                &mut out,
+                (sw, sh),
+                (lx, xp_bar_y - 11.0),
+                1.7,
+                &lvl_str,
+                [138, 255, 108, 255],
+            );
+        }
     }
-    if m.xp_level > 0 {
-        let lvl_str = m.xp_level.to_string();
-        let lx = cx - (lvl_str.len() as f32) * 5.5;
+    if let Some(ref hint) = m.mount_hint {
+        let hx = (cx - (hint.len() as f32) * 3.8).max(16.0);
         push_text_px(
             &mut out,
             (sw, sh),
-            (lx, xp_bar_y - 11.0),
-            1.7,
-            &lvl_str,
-            [138, 255, 108, 255],
+            (hx, xp_bar_y - 36.0),
+            1.35,
+            hint,
+            [236, 246, 255, 245],
         );
     }
     for h in 0..10i32 {
@@ -2036,6 +2099,25 @@ pub fn build_full_ui_vertices(m: &HudModel) -> Vec<UiVertex> {
                     [118, 246, 142, 255],
                 );
             }
+        }
+
+        if let ContainerMenuKind::Mount { columns } = m.container.menu {
+            push_text_px(
+                &mut out,
+                (sw, sh),
+                (px + 66.0, py + 48.0),
+                1.25,
+                "SADDLE",
+                [198, 208, 222, 245],
+            );
+            push_text_px(
+                &mut out,
+                (sw, sh),
+                (px + 66.0, py + 92.0),
+                1.25,
+                if columns > 0 { "ARMOR / --" } else { "ARMOR" },
+                [198, 208, 222, 245],
+            );
         }
 
         let rects = container_slot_rects(sw, sh, m.container.menu);

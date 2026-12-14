@@ -4,7 +4,18 @@ All notable milestones, architectural additions, and verified changes in `Solara
 
 ---
 
-## [Phase 19 — Brewing Stand GUI, All `40` Effect Icons, Splash/Lingering Clouds & Tipped Arrows] — 2026-12-15
+## [Phase 20 — Boat, Minecart & Rail Meshes, Mount Controls/Jump Bar/Chest UI, Leads & 3D Fishing Bobber + Line] — 2026-12-15
+### Added
+- Extended `crates/ground-data/src/lib.rs` with `entity_hitbox` entries for all Boats/Chest Boats, Minecarts, Equine mounts (`HORSE`, `DONKEY`, `MULE`), `FISHING_BOBBER`, and `LEASH_KNOT` plus `is_boat_entity_type`, `is_chest_boat_entity_type`, `is_minecart_entity_type`, `is_equine_entity_type`, and `is_horse_armor_item`.
+- Upgraded `crates/ground-protocol/src/config_play.rs` with MC `26.3` `MOUNT_SCREEN_OPEN` (`0x2A`), `MOVE_VEHICLE` (`s2c 0x3A`, `c2s 0x22`), `SET_ENTITY_LINK` (`0x66`), `SET_EQUIPMENT` (`0x68`), `SET_PASSENGERS` (`0x6D`), `PADDLE_BOAT` (`0x23`), `PLAYER_COMMAND` (`0x2A`: jump & open mount inventory), `InitialPlayBootstrap` initial links/equipment/passengers sync, and `EntityMetadataUpdate` Boat/FishingHook/Horse fields + round-trip tests.
+- Added procedural 3D rail models (`rail`, `powered_rail`, `detector_rail`, `activator_rail` across straight, curved, and ascending shapes + powered tint) in `crates/ground-world/src/block_models.rs` and marked rails non-solid/passable in `physics.rs`.
+- Added `ContainerMenuKind::Mount { columns }`, live **Mount Jump Charge Bar**, and riding control hints in `crates/ground-ui/src/hud_layout.rs`.
+- Added 3D Boats (wood-tinted hull, animated oars, Chest Boat box), Minecarts (iron tub, wheels & Chest/Furnace/TNT/Hopper cargo), Equine models (`Horse` coat variants, `Donkey`/`Mule` long ears & saddlebags, leather saddle & copper..netherite horse armor), `FISHING_BOBBER`, `LEASH_KNOT`, and 3D `rope_target` fishing line / catenary leash ropes in `crates/ground-render/src/lib.rs` (`OpenMountScreen`, `MountHud`, `OpenMountInventory`).
+- Wired interactive Boat paddling/steering, Equine jump charge (`Space`) + `E` mount chest + `Shift` dismount, Fishing Rod cast/reel even over air/water, and Phase 20 Section 13 live E2E assertions (`rail`+`detector_rail`+`Minecart`, `OakBoat`+`PADDLE_BOAT`, `FishingRod` cast/reel, `/spawnmob horse` tame + saddle/armor `SET_EQUIPMENT` + `MOUNT_SCREEN_OPEN` + `LEAD` `SET_ENTITY_LINK`) in `crates/ground-client/src/main.rs` (`41/41` tests + all 5 live E2E modes passing, `0` warnings across both feature sets).
+
+---
+
+## [Phase 19 — Brewing Stand GUI, All `40` Effect Icons, Splash/Lingering Clouds & Tipped Arrows] — 2026-12-15 (`a6bd223`)
 ### Added
 - Expanded `crates/ground-data/src/lib.rs` with `mob_effect_badge` covering all `40/40` MC `26.3` `Registries.MOB_EFFECT` entries (`0..=39`), `potion_color_and_name` covering all `46/46` `Registries.POTION` definitions (`0..=45`), and `entity_hitbox` entries for `SPLASH_POTION`, `LINGERING_POTION`, and `AREA_EFFECT_CLOUD`.
 - Expanded `crates/ground-effects/src/lib.rs` and wired into `ground-world` (`PlayerBody::step_with_effects`, `ClientMiningTracker::step_with_effect_mult`) & `ground-client` for `Speed`/`Slowness` movement scaling, `Jump Boost` jump velocity, `Slow Falling` reduced gravity, `Haste`/`Conduit Power`/`Mining Fatigue` mining speed, and `Blindness`/`Darkness` detection.

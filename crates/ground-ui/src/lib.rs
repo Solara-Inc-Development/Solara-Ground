@@ -178,6 +178,16 @@ mod tests {
             container_slot_rects(1280.0, 720.0, ContainerMenuKind::Grindstone).len(),
             39
         );
+        assert_eq!(
+            container_slot_rects(1280.0, 720.0, ContainerMenuKind::Mount { columns: 0 }).len(),
+            38
+        );
+        assert_eq!(
+            container_slot_rects(1280.0, 720.0, ContainerMenuKind::Mount { columns: 5 }).len(),
+            53
+        );
+        model.mount_jump_charge = Some(0.8);
+        model.mount_hint = Some("Riding Horse".into());
         assert!(build_full_ui_vertices(&model).len() > 900);
     }
 }

@@ -1620,6 +1620,181 @@ fn build_procedural_state_visual(state_id: u32, bare: &str, cmaps: &BiomeColorma
         return StateVisual::CustomModel(Arc::new(q));
     }
 
+    // 12a. Phase 20 Rails (rail, powered_rail, detector_rail, activator_rail)
+    if matches!(
+        bare,
+        "rail" | "powered_rail" | "detector_rail" | "activator_rail"
+    ) {
+        let shape = state_property(state_id, "shape").unwrap_or("north_south");
+        let powered = state_property(state_id, "powered") == Some("true");
+        let metal_tint = match bare {
+            "powered_rail" => {
+                if powered {
+                    TintSource::Fixed([255, 200, 72, 255])
+                } else {
+                    TintSource::Fixed([210, 152, 74, 255])
+                }
+            }
+            "detector_rail" => TintSource::Fixed([188, 194, 202, 255]),
+            "activator_rail" => TintSource::Fixed([185, 188, 194, 255]),
+            _ => TintSource::Fixed([196, 204, 214, 255]),
+        };
+        let mut q = Vec::with_capacity(48);
+        let is_ascending = matches!(
+            shape,
+            "ascending_north" | "ascending_south" | "ascending_east" | "ascending_west"
+        );
+        if is_ascending {
+            for step in 0..4usize {
+                let z0 = 12.0 - (step as f32) * 4.0;
+                let y0 = (step as f32) * 4.0;
+                push_proc_box(
+                    &mut q,
+                    [1.5, y0, z0 + 1.0],
+                    [14.5, y0 + 0.8, z0 + 3.0],
+                    u16::from(LAYER_OAK_PLANKS),
+                    u16::from(LAYER_OAK_PLANKS),
+                    TintSource::Fixed([162, 118, 70, 255]),
+                    false,
+                );
+                for &rx in &[2.0f32, 12.0f32] {
+                    push_proc_box(
+                        &mut q,
+                        [rx, y0 + 0.6, z0],
+                        [rx + 2.0, y0 + 4.4, z0 + 4.0],
+                        u16::from(LAYER_STONE),
+                        u16::from(LAYER_STONE),
+                        metal_tint,
+                        false,
+                    );
+                }
+            }
+            let rot = match shape {
+                "ascending_south" => 180,
+                "ascending_east" => 90,
+                "ascending_west" => -90,
+                _ => 0,
+            };
+            rotate_box_y_quads(&mut q, rot);
+        } else if matches!(
+            shape,
+            "north_east" | "north_west" | "south_east" | "south_west"
+        ) {
+            for &z0 in &[9.0f32, 13.0f32] {
+                push_proc_box(
+                    &mut q,
+                    [2.0, 0.0, z0],
+                    [14.0, 0.7, z0 + 2.0],
+                    u16::from(LAYER_OAK_PLANKS),
+                    u16::from(LAYER_OAK_PLANKS),
+                    TintSource::Fixed([162, 118, 70, 255]),
+                    false,
+                );
+            }
+            push_proc_box(
+                &mut q,
+                [2.0, 0.5, 11.0],
+                [4.0, 1.35, 16.0],
+                u16::from(LAYER_STONE),
+                u16::from(LAYER_STONE),
+                metal_tint,
+                false,
+            );
+            push_proc_box(
+                &mut q,
+                [12.0, 0.5, 12.0],
+                [16.0, 1.35, 16.0],
+                u16::from(LAYER_STONE),
+                u16::from(LAYER_STONE),
+                metal_tint,
+                false,
+            );
+            push_proc_box(
+                &mut q,
+                [11.0, 0.5, 2.0],
+                [16.0, 1.35, 4.0],
+                u16::from(LAYER_STONE),
+                u16::from(LAYER_STONE),
+                metal_tint,
+                false,
+            );
+            push_proc_box(
+                &mut q,
+                [3.0, 0.5, 3.0],
+                [12.0, 1.35, 5.0],
+                u16::from(LAYER_STONE),
+                u16::from(LAYER_STONE),
+                metal_tint,
+                false,
+            );
+            let rot = match shape {
+                "south_west" => -90,
+                "north_west" => 180,
+                "north_east" => 90,
+                _ => 0,
+            };
+            rotate_box_y_quads(&mut q, rot);
+        } else {
+            for &z0 in &[1.0f32, 5.0, 9.0, 13.0] {
+                push_proc_box(
+                    &mut q,
+                    [1.0, 0.0, z0],
+                    [15.0, 0.7, z0 + 2.0],
+                    u16::from(LAYER_OAK_PLANKS),
+                    u16::from(LAYER_OAK_PLANKS),
+                    TintSource::Fixed([162, 118, 70, 255]),
+                    false,
+                );
+            }
+            for &rx in &[2.0f32, 12.0f32] {
+                push_proc_box(
+                    &mut q,
+                    [rx, 0.5, 0.0],
+                    [rx + 2.0, 1.35, 16.0],
+                    u16::from(LAYER_STONE),
+                    u16::from(LAYER_STONE),
+                    metal_tint,
+                    false,
+                );
+            }
+            if bare == "powered_rail" || bare == "activator_rail" {
+                let red_tint = if powered {
+                    TintSource::Fixed([255, 52, 42, 255])
+                } else {
+                    TintSource::Fixed([118, 34, 34, 255])
+                };
+                push_proc_box(
+                    &mut q,
+                    [7.0, 0.4, 2.0],
+                    [9.0, 1.2, 14.0],
+                    u16::from(LAYER_STONE),
+                    u16::from(LAYER_STONE),
+                    red_tint,
+                    false,
+                );
+            } else if bare == "detector_rail" {
+                let plate_tint = if powered {
+                    TintSource::Fixed([240, 56, 48, 255])
+                } else {
+                    TintSource::Fixed([122, 122, 128, 255])
+                };
+                push_proc_box(
+                    &mut q,
+                    [5.0, 0.6, 5.0],
+                    [11.0, 1.45, 11.0],
+                    u16::from(LAYER_STONE),
+                    u16::from(LAYER_STONE),
+                    plate_tint,
+                    false,
+                );
+            }
+            if shape == "east_west" {
+                rotate_box_y_quads(&mut q, 90);
+            }
+        }
+        return StateVisual::CustomModel(Arc::new(q));
+    }
+
     // 12b. Phase 18 Crop Growth Stage Models (`wheat`, `carrots`, `potatoes` 0..=7, `beetroots` 0..=3)
     if matches!(bare, "wheat" | "carrots" | "potatoes" | "beetroots") {
         let max_age = if bare == "beetroots" { 3.0f32 } else { 7.0f32 };
@@ -2112,6 +2287,11 @@ mod tests {
             16,
             "post (6) + north arm (5) + east arm (5) = 16 quads"
         );
+
+        for rname in ["rail", "powered_rail", "detector_rail", "activator_rail"] {
+            let rst = generated_blocks::default_state_by_name(rname).unwrap();
+            assert!(matches!(reg.state_visual(rst), StateVisual::CustomModel(_)));
+        }
 
         let _ = fs::remove_dir_all(&tmp);
     }

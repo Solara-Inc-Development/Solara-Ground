@@ -18,11 +18,12 @@ use ground_protocol::config_play::{
     WireRecipeDisplay, bootstrap_play_session, complete_configuration, encode_abort_destroy_block,
     encode_attack_entity, encode_chat_command, encode_chat_message, encode_container_button_click,
     encode_container_click, encode_container_close, encode_interact_entity,
-    encode_move_player_pos_rot, encode_perform_respawn, encode_place_recipe, encode_player_input,
+    encode_move_player_pos_rot, encode_move_vehicle, encode_paddle_boat, encode_perform_respawn,
+    encode_place_recipe, encode_player_command, encode_player_input,
     encode_recipe_book_change_settings, encode_rename_item, encode_request_command_suggestions,
     encode_set_carried_item, encode_start_destroy_block, encode_stop_destroy_block,
     encode_swing_arm, encode_use_item_air, encode_use_item_on, encode_use_item_on_cursor,
-    read_next_play_event,
+    player_command_action, read_next_play_event,
 };
 use ground_protocol::generated_packets;
 use ground_protocol::packets::ProfileProperty;
@@ -84,8 +85,31 @@ fn apply_entity_metadata_to_visual(
     if let Some(b) = meta.is_baby {
         vis.is_baby = b;
     }
-    if let Some(sh) = meta.sheared {
+    if ground_data::is_equine_entity_type(vis.entity_type) {
+        if let Some(t) = meta.horse_tamed {
+            vis.horse_tamed = t;
+        }
+        if let Some(v) = meta.horse_variant {
+            vis.horse_variant = v;
+        }
+        if let Some(hc) = meta.horse_has_chest {
+            vis.has_chest = hc;
+        }
+    } else if let Some(sh) = meta.sheared {
         vis.sheared = sh;
+    }
+    if ground_data::is_boat_entity_type(vis.entity_type) {
+        if let Some(pl) = meta.paddle_left {
+            vis.paddle_left = pl;
+        }
+        if let Some(pr) = meta.paddle_right {
+            vis.paddle_right = pr;
+        }
+    }
+    if vis.entity_type == ground_data::generated_entities::id::FISHING_BOBBER
+        && let Some(biting) = meta.fishing_biting
+    {
+        vis.fishing_biting = biting;
     }
     if let Some(xv) = meta.xp_value {
         vis.xp_value = xv;
@@ -101,6 +125,51 @@ fn apply_entity_metadata_to_visual(
         vis.effect_color = Some(argb_u32_to_rgba(ac as u32));
     } else if let Some((_, Some(pid))) = meta.item_potion {
         vis.effect_color = Some(ground_data::potion_color_and_name(pid).0);
+    }
+}
+
+fn apply_entity_equipment_to_visual(
+    vis: &mut RemoteEntityVisual,
+    slots: &[(u8, DecodedItemStack)],
+) {
+    for &(slot_id, ref item) in slots {
+        match slot_id {
+            7 => vis.has_saddle = item.count > 0 && item.item_id == item_id::SADDLE,
+            6 => {
+                vis.horse_armor_item = if item.count > 0 { item.item_id } else { 0 };
+            }
+            _ => {}
+        }
+    }
+}
+
+fn refresh_entity_ropes(
+    entities: &mut HashMap<i32, RemoteEntityVisual>,
+    leash_holders: &HashMap<i32, i32>,
+    local_entity_id: i32,
+    local_feet: [f64; 3],
+) {
+    let local_hand = Vec3::new(
+        local_feet[0] as f32,
+        local_feet[1] as f32 + 1.05,
+        local_feet[2] as f32,
+    );
+    let positions: HashMap<i32, Vec3> = entities
+        .iter()
+        .map(|(&id, e)| (id, e.feet_pos + Vec3::new(0.0, 1.0, 0.0)))
+        .collect();
+    for (eid, vis) in entities.iter_mut() {
+        if let Some(&holder_eid) = leash_holders.get(eid) {
+            vis.rope_target = if holder_eid == local_entity_id {
+                Some(local_hand)
+            } else {
+                positions.get(&holder_eid).copied()
+            };
+        } else if vis.entity_type == ground_data::generated_entities::id::FISHING_BOBBER {
+            vis.rope_target = Some(local_hand);
+        } else {
+            vis.rope_target = None;
+        }
     }
 }
 
@@ -367,6 +436,8 @@ struct LiveBridgeInit {
     initial_entities: Vec<RemoteEntityVisual>,
     initial_players: Vec<RemotePlayerInfo>,
     initial_inventory: [(u32, u8); 40],
+    initial_entity_links: Vec<(i32, i32)>,
+    initial_passengers: Vec<(i32, Vec<i32>)>,
     local_entity_id: i32,
     local_uuid: uuid::Uuid,
     spawn_feet: [f64; 3],
@@ -491,6 +562,8 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
         initial_entities,
         initial_players,
         initial_inventory,
+        initial_entity_links,
+        initial_passengers,
         local_entity_id,
         local_uuid,
         spawn_feet,
@@ -513,6 +586,19 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
         .into_iter()
         .map(|e| (e.entity_id, e))
         .collect();
+    let mut leash_holders: HashMap<i32, i32> = HashMap::new();
+    for (eid, hid) in initial_entity_links {
+        if hid > 0 {
+            leash_holders.insert(eid, hid);
+        }
+    }
+    let mut riding_entity_id: Option<i32> = None;
+    for (vid, pass) in initial_passengers {
+        if pass.contains(&local_entity_id) {
+            riding_entity_id = Some(vid);
+        }
+    }
+    refresh_entity_ropes(&mut entities, &leash_holders, local_entity_id, spawn_feet);
     let mut inv_items = [0u32; 36];
     for (idx, &(iid, cnt)) in initial_inventory.iter().take(36).enumerate() {
         inv_items[idx] = if cnt > 0 { iid } else { 0 };
@@ -555,6 +641,9 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
             let mut last_input_flags = 0u8;
             let mut last_selected_slot = 0usize;
             let mut last_yaw_deg = 0.0f32;
+            let mut mount_jump_charge = 0.0f32;
+            let mut was_holding_jump = false;
+            let mut last_paddles = (false, false);
             let mut net_accum = 0.0f64;
             let mut step_accum = 0.0f64;
             let mut drain_tick = tokio::time::interval(std::time::Duration::from_millis(16));
@@ -590,7 +679,118 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                     last_yaw_deg = yaw_deg;
                                     net_effects.step(dt as f32);
 
-                                    let effective_eye = if survival_physics {
+                                    if sneak && riding_entity_id.take().is_some() {
+                                        mount_jump_charge = 0.0;
+                                        was_holding_jump = false;
+                                        last_paddles = (false, false);
+                                        let _ = scene_tx.send(RenderSceneUpdate::MountHud {
+                                            jump_charge: None,
+                                            hint: None,
+                                        });
+                                    }
+
+                                    if let Some(vid) = riding_entity_id
+                                        && let Some(r_ent) = entities.get(&vid).copied()
+                                    {
+                                        if ground_data::is_boat_entity_type(r_ent.entity_type) {
+                                            let p_left = (input_flags & 0x05) != 0;
+                                            let p_right = (input_flags & 0x09) != 0;
+                                            if (p_left, p_right) != last_paddles {
+                                                last_paddles = (p_left, p_right);
+                                                let _ = conn
+                                                    .send_packet(
+                                                        c2s::PADDLE_BOAT,
+                                                        &encode_paddle_boat(p_left, p_right),
+                                                    )
+                                                    .await;
+                                            }
+                                            let _ = scene_tx.send(RenderSceneUpdate::MountHud {
+                                                jump_charge: None,
+                                                hint: Some("Boat — WASD steer, Shift dismount".into()),
+                                            });
+                                        } else if ground_data::is_equine_entity_type(r_ent.entity_type) {
+                                            if jump {
+                                                mount_jump_charge =
+                                                    (mount_jump_charge + dt as f32 * 1.15).min(1.0);
+                                                was_holding_jump = true;
+                                            } else if was_holding_jump {
+                                                let power =
+                                                    (mount_jump_charge * 100.0).round() as i32;
+                                                let _ = conn
+                                                    .send_packet(
+                                                        c2s::PLAYER_COMMAND,
+                                                        &encode_player_command(
+                                                            local_entity_id,
+                                                            player_command_action::START_RIDING_JUMP,
+                                                            power.clamp(0, 100),
+                                                        ),
+                                                    )
+                                                    .await;
+                                                mount_jump_charge = 0.0;
+                                                was_holding_jump = false;
+                                            }
+                                            let _ = scene_tx.send(RenderSceneUpdate::MountHud {
+                                                jump_charge: Some(mount_jump_charge),
+                                                hint: Some(
+                                                    "Mount — E chest, Space jump, Shift dismount"
+                                                        .into(),
+                                                ),
+                                            });
+                                        }
+                                    }
+
+                                    let effective_eye = if let Some(vid) = riding_entity_id
+                                        && let Some(r_ent) = entities.get_mut(&vid)
+                                    {
+                                        let can_steer = ground_data::is_boat_entity_type(r_ent.entity_type)
+                                            || (ground_data::is_equine_entity_type(r_ent.entity_type)
+                                                && r_ent.has_saddle);
+                                        if can_steer && (wish_xz[0].abs() > 0.02 || wish_xz[1].abs() > 0.02) {
+                                            let spd = if ground_data::is_equine_entity_type(r_ent.entity_type) {
+                                                8.5
+                                            } else {
+                                                6.2
+                                            };
+                                            r_ent.feet_pos.x += (wish_xz[0] * spd * dt) as f32;
+                                            r_ent.feet_pos.z += (wish_xz[1] * spd * dt) as f32;
+                                            r_ent.yaw_deg = yaw_deg;
+                                            let _ = conn
+                                                .send_packet(
+                                                    c2s::MOVE_VEHICLE,
+                                                    &encode_move_vehicle(
+                                                        [
+                                                            f64::from(r_ent.feet_pos.x),
+                                                            f64::from(r_ent.feet_pos.y),
+                                                            f64::from(r_ent.feet_pos.z),
+                                                        ],
+                                                        yaw_deg,
+                                                        pitch_deg,
+                                                        true,
+                                                    ),
+                                                )
+                                                .await;
+                                        }
+                                        body.feet_pos = [
+                                            f64::from(r_ent.feet_pos.x),
+                                            f64::from(r_ent.feet_pos.y) + 0.35,
+                                            f64::from(r_ent.feet_pos.z),
+                                        ];
+                                        let eye = [
+                                            body.feet_pos[0],
+                                            body.feet_pos[1] + 1.45,
+                                            body.feet_pos[2],
+                                        ];
+                                        let _ = scene_tx.send(RenderSceneUpdate::TeleportCamera {
+                                            position: Vec3::new(
+                                                eye[0] as f32,
+                                                eye[1] as f32,
+                                                eye[2] as f32,
+                                            ),
+                                            yaw_rad: yaw_deg.to_radians(),
+                                            pitch_rad: pitch_deg.to_radians(),
+                                        });
+                                        eye
+                                    } else if survival_physics {
                                         body.step_with_effects(
                                             &world_map,
                                             wish_xz,
@@ -772,7 +972,7 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                     yaw_deg,
                                     pitch_deg,
                                 }) => {
-                                    // First check if aiming at an interactable mob (Shears / breeding food) within 4.5 blocks
+                                    // First check if aiming at an interactable mob or vehicle within 4.5 blocks
                                     let mob_target = entities
                                         .values()
                                         .filter(|e| {
@@ -782,16 +982,18 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                                     | ground_data::generated_entities::id::COW
                                                     | ground_data::generated_entities::id::SHEEP
                                                     | ground_data::generated_entities::id::CHICKEN
-                                            )
+                                            ) || ground_data::is_equine_entity_type(e.entity_type)
+                                                || ground_data::is_boat_entity_type(e.entity_type)
+                                                || ground_data::is_minecart_entity_type(e.entity_type)
                                         })
                                         .filter_map(|e| {
                                             let dx = f64::from(e.feet_pos.x) - eye_pos[0];
-                                            let dy = f64::from(e.feet_pos.y + 0.6) - eye_pos[1];
+                                            let dy = f64::from(e.feet_pos.y + 0.5) - eye_pos[1];
                                             let dz = f64::from(e.feet_pos.z) - eye_pos[2];
                                             let dist = (dx * dx + dy * dy + dz * dz).sqrt();
                                             if dist <= 4.5 && dist > 0.1 {
                                                 let dot = (dx * look_dir[0] + dy * look_dir[1] + dz * look_dir[2]) / dist;
-                                                (dot > 0.88).then_some((e.entity_id, dist))
+                                                (dot > 0.85).then_some((e.entity_id, dist))
                                             } else {
                                                 None
                                             }
@@ -799,15 +1001,27 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                         .min_by(|a, b| a.1.total_cmp(&b.1))
                                         .map(|(id, _)| id);
                                     if let Some(target_eid) = mob_target {
+                                        let secondary = (last_input_flags & 0x20) != 0;
                                         let _ = conn
                                             .send_packet(
                                                 c2s::INTERACT,
-                                                &encode_interact_entity(target_eid, 0, false),
+                                                &encode_interact_entity(target_eid, 0, secondary),
                                             )
                                             .await;
                                         continue;
                                     }
                                     let held_right_item = inv_items[last_selected_slot.min(8)];
+                                    if held_right_item == item_id::FISHING_ROD {
+                                        let seq = next_seq;
+                                        next_seq += 1;
+                                        let _ = conn
+                                            .send_packet(
+                                                c2s::USE_ITEM,
+                                                &encode_use_item_air(seq, yaw_deg, pitch_deg),
+                                            )
+                                            .await;
+                                        continue;
+                                    }
                                     let holding_potion_item = matches!(
                                         held_right_item,
                                         item_id::POTION
@@ -960,6 +1174,18 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                                 book_type,
                                                 is_open,
                                                 is_filtering,
+                                            ),
+                                        )
+                                        .await;
+                                }
+                                Ok(ClientWindowAction::OpenMountInventory) => {
+                                    let _ = conn
+                                        .send_packet(
+                                            c2s::PLAYER_COMMAND,
+                                            &encode_player_command(
+                                                local_entity_id,
+                                                player_command_action::OPEN_INVENTORY,
+                                                0,
                                             ),
                                         )
                                         .await;
@@ -1120,6 +1346,12 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                         props,
                                     );
                                 }
+                                refresh_entity_ropes(
+                                    &mut entities,
+                                    &leash_holders,
+                                    local_entity_id,
+                                    body.feet_pos,
+                                );
                                 let _ = scene_tx.send(RenderSceneUpdate::Entities(entities.values().copied().collect()));
                             }
                             PlayServerEvent::EntityPoseFlags {
@@ -1136,6 +1368,12 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                 cloud_color,
                                 arrow_effect_color,
                                 item_potion,
+                                paddle_left,
+                                paddle_right,
+                                fishing_biting,
+                                horse_tamed,
+                                horse_variant,
+                                horse_has_chest,
                                 ..
                             } => {
                                 if entity_id == local_entity_id {
@@ -1150,8 +1388,32 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                     if let Some(b) = is_baby {
                                         e.is_baby = b;
                                     }
-                                    if let Some(sh) = sheared {
+                                    if ground_data::is_equine_entity_type(e.entity_type) {
+                                        if let Some(t) = horse_tamed {
+                                            e.horse_tamed = t;
+                                        }
+                                        if let Some(v) = horse_variant {
+                                            e.horse_variant = v;
+                                        }
+                                        if let Some(hc) = horse_has_chest {
+                                            e.has_chest = hc;
+                                        }
+                                    } else if let Some(sh) = sheared {
                                         e.sheared = sh;
+                                    }
+                                    if ground_data::is_boat_entity_type(e.entity_type) {
+                                        if let Some(pl) = paddle_left {
+                                            e.paddle_left = pl;
+                                        }
+                                        if let Some(pr) = paddle_right {
+                                            e.paddle_right = pr;
+                                        }
+                                    }
+                                    if e.entity_type
+                                        == ground_data::generated_entities::id::FISHING_BOBBER
+                                        && let Some(biting) = fishing_biting
+                                    {
+                                        e.fishing_biting = biting;
                                     }
                                     if let Some(xv) = xp_value {
                                         e.xp_value = xv;
@@ -1184,6 +1446,24 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                 if let Some(e) = entities.get_mut(&tp.entity_id) {
                                     e.feet_pos = Vec3::new(tp.position[0] as f32, tp.position[1] as f32, tp.position[2] as f32);
                                     e.yaw_deg = tp.yaw_deg;
+                                    if riding_entity_id == Some(tp.entity_id) {
+                                        body.feet_pos = [tp.position[0], tp.position[1] + 0.35, tp.position[2]];
+                                        let _ = scene_tx.send(RenderSceneUpdate::TeleportCamera {
+                                            position: Vec3::new(
+                                                body.feet_pos[0] as f32,
+                                                body.feet_pos[1] as f32 + 1.45,
+                                                body.feet_pos[2] as f32,
+                                            ),
+                                            yaw_rad: tp.yaw_deg.to_radians(),
+                                            pitch_rad: 0.0,
+                                        });
+                                    }
+                                    refresh_entity_ropes(
+                                        &mut entities,
+                                        &leash_holders,
+                                        local_entity_id,
+                                        body.feet_pos,
+                                    );
                                     let _ = scene_tx.send(RenderSceneUpdate::Entities(entities.values().copied().collect()));
                                 }
                             }
@@ -1191,8 +1471,22 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                 let mut changed = false;
                                 for id in ids {
                                     changed |= entities.remove(&id).is_some();
+                                    leash_holders.remove(&id);
+                                    if riding_entity_id == Some(id) {
+                                        riding_entity_id = None;
+                                        let _ = scene_tx.send(RenderSceneUpdate::MountHud {
+                                            jump_charge: None,
+                                            hint: None,
+                                        });
+                                    }
                                 }
                                 if changed {
+                                    refresh_entity_ropes(
+                                        &mut entities,
+                                        &leash_holders,
+                                        local_entity_id,
+                                        body.feet_pos,
+                                    );
                                     let _ = scene_tx.send(RenderSceneUpdate::Entities(entities.values().copied().collect()));
                                 }
                             }
@@ -1217,6 +1511,67 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                     menu_type,
                                     title,
                                 });
+                            }
+                            PlayServerEvent::MountScreenOpen { container_id, columns, entity_id } => {
+                                let _ = scene_tx.send(RenderSceneUpdate::OpenMountScreen {
+                                    container_id,
+                                    columns,
+                                    entity_id,
+                                });
+                            }
+                            PlayServerEvent::MoveVehicle { pos, yaw_deg, .. } => {
+                                if let Some(vid) = riding_entity_id
+                                    && let Some(r_ent) = entities.get_mut(&vid)
+                                {
+                                    r_ent.feet_pos = Vec3::new(pos[0] as f32, pos[1] as f32, pos[2] as f32);
+                                    r_ent.yaw_deg = yaw_deg;
+                                    body.feet_pos = [pos[0], pos[1] + 0.35, pos[2]];
+                                    let _ = scene_tx.send(RenderSceneUpdate::Entities(entities.values().copied().collect()));
+                                }
+                            }
+                            PlayServerEvent::SetEntityLink { entity_id, holder_entity_id } => {
+                                if holder_entity_id > 0 {
+                                    leash_holders.insert(entity_id, holder_entity_id);
+                                } else {
+                                    leash_holders.remove(&entity_id);
+                                }
+                                refresh_entity_ropes(
+                                    &mut entities,
+                                    &leash_holders,
+                                    local_entity_id,
+                                    body.feet_pos,
+                                );
+                                let _ = scene_tx.send(RenderSceneUpdate::Entities(entities.values().copied().collect()));
+                            }
+                            PlayServerEvent::SetEquipment { entity_id, slots } => {
+                                if let Some(vis) = entities.get_mut(&entity_id) {
+                                    apply_entity_equipment_to_visual(vis, &slots);
+                                    let _ = scene_tx.send(RenderSceneUpdate::Entities(entities.values().copied().collect()));
+                                }
+                            }
+                            PlayServerEvent::SetPassengers { vehicle_id, passengers } => {
+                                if passengers.contains(&local_entity_id) {
+                                    riding_entity_id = Some(vehicle_id);
+                                    if let Some(v) = entities.get(&vehicle_id) {
+                                        let is_equine = ground_data::is_equine_entity_type(v.entity_type);
+                                        let _ = scene_tx.send(RenderSceneUpdate::MountHud {
+                                            jump_charge: is_equine.then_some(0.0),
+                                            hint: Some(if is_equine {
+                                                "Mount — E chest, Space jump, Shift dismount".into()
+                                            } else if ground_data::is_boat_entity_type(v.entity_type) {
+                                                "Boat — WASD steer, Shift dismount".into()
+                                            } else {
+                                                "Minecart — Shift dismount".into()
+                                            }),
+                                        });
+                                    }
+                                } else if riding_entity_id == Some(vehicle_id) {
+                                    riding_entity_id = None;
+                                    let _ = scene_tx.send(RenderSceneUpdate::MountHud {
+                                        jump_charge: None,
+                                        hint: None,
+                                    });
+                                }
                             }
                             PlayServerEvent::ContainerSetContent { container_id, state_id, items, carried } => {
                                 let _ = scene_tx.send(RenderSceneUpdate::ContainerContent {
@@ -3238,6 +3593,37 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
                 effect_color: Some([135, 163, 99, 255]),
                 ..Default::default()
             },
+            RemoteEntityVisual {
+                entity_id: 9009,
+                entity_type: ground_data::generated_entities::id::OAK_BOAT,
+                feet_pos: Vec3::new(14.0, -58.0, 12.0),
+                paddle_left: true,
+                ..Default::default()
+            },
+            RemoteEntityVisual {
+                entity_id: 9010,
+                entity_type: ground_data::generated_entities::id::MINECART,
+                feet_pos: Vec3::new(16.0, -58.0, 12.0),
+                ..Default::default()
+            },
+            RemoteEntityVisual {
+                entity_id: 9011,
+                entity_type: ground_data::generated_entities::id::HORSE,
+                feet_pos: Vec3::new(18.0, -58.0, 12.0),
+                horse_tamed: true,
+                has_saddle: true,
+                horse_armor_item: item_id::DIAMOND_HORSE_ARMOR,
+                rope_target: Some(Vec3::new(19.5, -56.8, 12.0)),
+                ..Default::default()
+            },
+            RemoteEntityVisual {
+                entity_id: 9012,
+                entity_type: ground_data::generated_entities::id::FISHING_BOBBER,
+                feet_pos: Vec3::new(20.0, -58.0, 14.0),
+                fishing_biting: true,
+                rope_target: Some(Vec3::new(18.0, -56.5, 12.0)),
+                ..Default::default()
+            },
         ],
         Some(RemoteEntityVisual {
             entity_id: -1,
@@ -3303,8 +3689,371 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
         bail!("expected BrewingStand overlay UI to add fuel/brew progress & slot geometry");
     }
 
+    // 13. Phase 20 Boats, Minecarts & Rails, Horses/Donkeys/Mules, Mount Inventory/Jump Bar, Leads & Fishing!
+    conn_a
+        .send_packet(c2s::CHAT_COMMAND, &encode_chat_command("clear"))
+        .await?;
+    conn_a
+        .send_packet(
+            c2s::MOVE_PLAYER_POS_ROT,
+            &encode_move_player_pos_rot([5.5, -58.0, 5.5], 0.0, 0.0, true),
+        )
+        .await?;
+    conn_b
+        .send_packet(
+            c2s::MOVE_PLAYER_POS_ROT,
+            &encode_move_player_pos_rot([6.5, -58.0, 5.5], 0.0, 0.0, true),
+        )
+        .await?;
+    for give_cmd in [
+        "give rail 16",
+        "give detector_rail 4",
+        "give minecart 1",
+        "give oak_boat 1",
+        "give fishing_rod 1",
+        "give golden_carrot 8",
+        "give saddle 1",
+        "give diamond_horse_armor 1",
+        "give lead 2",
+    ] {
+        conn_a
+            .send_packet(c2s::CHAT_COMMAND, &encode_chat_command(give_cmd))
+            .await?;
+    }
+    let mut lead_in_slot_8 = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::SetPlayerInventory { slot: 8, item } =
+            read_next_play_event(&mut conn_a).await?
+            && item.item_id == item_id::LEAD
+        {
+            lead_in_slot_8 = true;
+            break;
+        }
+    }
+    if !lead_in_slot_8 {
+        bail!("expected /clear + 9 /give commands to populate hotbar slots 0..=8 through LEAD");
+    }
+
+    // Verify procedural 3D meshes for all 4 rail variants
+    for rname in ["rail", "powered_rail", "detector_rail", "activator_rail"] {
+        let mut rsec = ground_world::ChunkSection::new_air();
+        let rstate = ground_world::generated_blocks::default_state_by_name(rname)
+            .context("missing generated rail state")?;
+        rsec.set(8, 2, 8, rstate);
+        if ground_world::mesh::mesh_section(&rsec).indices.is_empty() {
+            bail!("expected procedural 3D {rname} mesh to produce triangles");
+        }
+    }
+
+    // Place rail + detector_rail + minecart -> board -> drive onto detector -> dismount
+    conn_a
+        .send_packet(c2s::SET_CARRIED_ITEM, &encode_set_carried_item(0))
+        .await?;
+    conn_a
+        .send_packet(c2s::USE_ITEM_ON, &encode_use_item_on((4, -59, 5), 1, 120))
+        .await?;
+    conn_a
+        .send_packet(c2s::SET_CARRIED_ITEM, &encode_set_carried_item(1))
+        .await?;
+    conn_a
+        .send_packet(c2s::USE_ITEM_ON, &encode_use_item_on((4, -59, 6), 1, 121))
+        .await?;
+    let mut saw_detector_placed = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::BlockUpdate { pos, state_id } =
+            read_next_play_event(&mut conn_a).await?
+            && pos == (4, -58, 6)
+            && ground_world::generated_blocks::block_by_state_id(state_id)
+                .is_some_and(|b| b.name == "minecraft:detector_rail")
+        {
+            saw_detector_placed = true;
+            break;
+        }
+    }
+    if !saw_detector_placed {
+        bail!("expected detector_rail BlockUpdate at (4, -58, 6)");
+    }
+
+    conn_a
+        .send_packet(c2s::SET_CARRIED_ITEM, &encode_set_carried_item(2))
+        .await?;
+    conn_a
+        .send_packet(c2s::USE_ITEM_ON, &encode_use_item_on((4, -58, 5), 1, 122))
+        .await?;
+    let mut minecart_eid = None;
+    for _ in 0..1024 {
+        if let PlayServerEvent::AddEntity(ent) = read_next_play_event(&mut conn_a).await?
+            && ent.entity_type == ground_data::generated_entities::id::MINECART as i32
+        {
+            minecart_eid = Some(ent.entity_id);
+            break;
+        }
+    }
+    let cart_id = minecart_eid.context("expected ADD_ENTITY MINECART")?;
+    conn_a
+        .send_packet(c2s::INTERACT, &encode_interact_entity(cart_id, 0, false))
+        .await?;
+    let mut mounted_cart = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::SetPassengers {
+            vehicle_id,
+            passengers,
+        } = read_next_play_event(&mut conn_a).await?
+            && vehicle_id == cart_id
+            && passengers.contains(&boot_a.join_info.entity_id)
+        {
+            mounted_cart = true;
+            break;
+        }
+    }
+    if !mounted_cart {
+        bail!("expected SET_PASSENGERS mounting Client A into Minecart");
+    }
+    conn_a
+        .send_packet(
+            c2s::MOVE_VEHICLE,
+            &encode_move_vehicle([4.5, -57.9375, 6.5], 0.0, 0.0, true),
+        )
+        .await?;
+    let mut detector_powered = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::BlockUpdate { pos, state_id } =
+            read_next_play_event(&mut conn_a).await?
+            && pos == (4, -58, 6)
+            && ground_world::generated_blocks::state_property(state_id, "powered") == Some("true")
+        {
+            detector_powered = true;
+            break;
+        }
+    }
+    if !detector_powered {
+        bail!("expected Minecart over detector_rail to set powered=true");
+    }
+    conn_a
+        .send_packet(
+            c2s::PLAYER_INPUT,
+            &encode_player_input(PlayerInputFlags {
+                raw: PlayerInputFlags::SHIFT,
+            }),
+        )
+        .await?;
+    conn_a
+        .send_packet(
+            c2s::PLAYER_INPUT,
+            &encode_player_input(PlayerInputFlags { raw: 0 }),
+        )
+        .await?;
+
+    // Place Oak Boat -> mount -> PaddleBoat -> broadcast metadata
+    conn_a
+        .send_packet(c2s::SET_CARRIED_ITEM, &encode_set_carried_item(3))
+        .await?;
+    conn_a
+        .send_packet(c2s::USE_ITEM_ON, &encode_use_item_on((6, -59, 5), 1, 123))
+        .await?;
+    let mut boat_eid = None;
+    for _ in 0..1024 {
+        if let PlayServerEvent::AddEntity(ent) = read_next_play_event(&mut conn_a).await?
+            && ent.entity_type == ground_data::generated_entities::id::OAK_BOAT as i32
+        {
+            boat_eid = Some(ent.entity_id);
+            break;
+        }
+    }
+    let boat_id = boat_eid.context("expected ADD_ENTITY OAK_BOAT")?;
+    conn_a
+        .send_packet(c2s::INTERACT, &encode_interact_entity(boat_id, 0, false))
+        .await?;
+    conn_a
+        .send_packet(c2s::PADDLE_BOAT, &encode_paddle_boat(true, false))
+        .await?;
+    let mut saw_paddle_meta = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::EntityPoseFlags {
+            entity_id,
+            paddle_left: Some(true),
+            ..
+        } = read_next_play_event(&mut conn_b).await?
+            && entity_id == boat_id
+        {
+            saw_paddle_meta = true;
+            break;
+        }
+    }
+    if !saw_paddle_meta {
+        bail!("expected Client B to receive Boat paddle_left=true metadata");
+    }
+    conn_a
+        .send_packet(
+            c2s::PLAYER_INPUT,
+            &encode_player_input(PlayerInputFlags {
+                raw: PlayerInputFlags::SHIFT,
+            }),
+        )
+        .await?;
+    conn_a
+        .send_packet(
+            c2s::PLAYER_INPUT,
+            &encode_player_input(PlayerInputFlags { raw: 0 }),
+        )
+        .await?;
+
+    // Cast Fishing Rod -> ADD_ENTITY(FISHING_BOBBER) -> Reel -> REMOVE_ENTITIES
+    conn_a
+        .send_packet(c2s::SET_CARRIED_ITEM, &encode_set_carried_item(4))
+        .await?;
+    conn_a
+        .send_packet(c2s::USE_ITEM, &encode_use_item_air(124, 0.0, 10.0))
+        .await?;
+    let mut hook_eid = None;
+    for _ in 0..1024 {
+        if let PlayServerEvent::AddEntity(ent) = read_next_play_event(&mut conn_a).await?
+            && ent.entity_type == ground_data::generated_entities::id::FISHING_BOBBER as i32
+        {
+            hook_eid = Some(ent.entity_id);
+            break;
+        }
+    }
+    let hook_id = hook_eid.context("expected ADD_ENTITY FISHING_BOBBER")?;
+    conn_a
+        .send_packet(c2s::USE_ITEM, &encode_use_item_air(125, 0.0, 10.0))
+        .await?;
+    let mut hook_removed = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::RemoveEntities(ids) = read_next_play_event(&mut conn_a).await?
+            && ids.contains(&hook_id)
+        {
+            hook_removed = true;
+            break;
+        }
+    }
+    if !hook_removed {
+        bail!("expected reeling fishing rod to remove FISHING_BOBBER entity #{hook_id}");
+    }
+
+    // Spawn Horse -> mount & tame -> saddle + diamond armor -> MOUNT_SCREEN_OPEN -> Lead Horse (SET_ENTITY_LINK)
+    conn_a
+        .send_packet(c2s::CHAT_COMMAND, &encode_chat_command("spawnmob horse"))
+        .await?;
+    let mut spawned_horse = None;
+    for _ in 0..1024 {
+        if let PlayServerEvent::AddEntity(ent) = read_next_play_event(&mut conn_a).await?
+            && ent.entity_type == ground_data::generated_entities::id::HORSE as i32
+        {
+            spawned_horse = Some(ent.entity_id);
+            break;
+        }
+    }
+    let horse_id = spawned_horse.context("expected /spawnmob horse ADD_ENTITY(HORSE)")?;
+    conn_a
+        .send_packet(c2s::SET_CARRIED_ITEM, &encode_set_carried_item(5))
+        .await?;
+    for _ in 0..6 {
+        conn_a
+            .send_packet(c2s::INTERACT, &encode_interact_entity(horse_id, 0, false))
+            .await?;
+    }
+    conn_a
+        .send_packet(
+            c2s::PLAYER_INPUT,
+            &encode_player_input(PlayerInputFlags {
+                raw: PlayerInputFlags::SHIFT,
+            }),
+        )
+        .await?;
+    conn_a
+        .send_packet(
+            c2s::PLAYER_INPUT,
+            &encode_player_input(PlayerInputFlags { raw: 0 }),
+        )
+        .await?;
+    conn_a
+        .send_packet(c2s::SET_CARRIED_ITEM, &encode_set_carried_item(6))
+        .await?;
+    conn_a
+        .send_packet(c2s::INTERACT, &encode_interact_entity(horse_id, 0, false))
+        .await?;
+    conn_a
+        .send_packet(c2s::SET_CARRIED_ITEM, &encode_set_carried_item(7))
+        .await?;
+    conn_a
+        .send_packet(c2s::INTERACT, &encode_interact_entity(horse_id, 0, false))
+        .await?;
+    let mut saw_horse_equip = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::SetEquipment { entity_id, slots } =
+            read_next_play_event(&mut conn_a).await?
+            && entity_id == horse_id
+            && slots
+                .iter()
+                .any(|(s, st)| *s == 6 && st.item_id == item_id::DIAMOND_HORSE_ARMOR)
+        {
+            saw_horse_equip = true;
+            break;
+        }
+    }
+    if !saw_horse_equip {
+        bail!("expected SET_EQUIPMENT diamond_horse_armor on tamed Horse #{horse_id}");
+    }
+    conn_a
+        .send_packet(c2s::INTERACT, &encode_interact_entity(horse_id, 0, true))
+        .await?;
+    let mut saw_mount_screen = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::MountScreenOpen { entity_id, .. } =
+            read_next_play_event(&mut conn_a).await?
+            && entity_id == horse_id
+        {
+            saw_mount_screen = true;
+            break;
+        }
+    }
+    if !saw_mount_screen {
+        bail!("expected MOUNT_SCREEN_OPEN on Shift+Interact Horse #{horse_id}");
+    }
+    conn_a
+        .send_packet(c2s::SET_CARRIED_ITEM, &encode_set_carried_item(8))
+        .await?;
+    conn_a
+        .send_packet(c2s::INTERACT, &encode_interact_entity(horse_id, 0, false))
+        .await?;
+    let mut saw_leash_link = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::SetEntityLink {
+            entity_id,
+            holder_entity_id,
+        } = read_next_play_event(&mut conn_a).await?
+            && entity_id == horse_id
+            && holder_entity_id == boot_a.join_info.entity_id
+        {
+            saw_leash_link = true;
+            break;
+        }
+    }
+    if !saw_leash_link {
+        bail!("expected SET_ENTITY_LINK leashing Horse #{horse_id} to Client A");
+    }
+
+    let mount_ui_verts = build_full_ui_vertices(&HudModel {
+        width: 1280,
+        height: 720,
+        mount_jump_charge: Some(0.75),
+        mount_hint: Some("Mount — E chest, Space jump, Shift dismount".into()),
+        container: ground_ui::ContainerWindowModel {
+            open: true,
+            menu: ground_ui::ContainerMenuKind::Mount { columns: 5 },
+            title: "DONKEY / MULE CHEST".into(),
+            slots: vec![ground_ui::UiSlotDisplay::default(); 53],
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    if mount_ui_verts.len() <= brew_base_ui_verts.len() {
+        bail!("expected Mount Chest UI + Jump Bar to emit overlay geometry");
+    }
+
     println!(
-        "Phase 19 Playable Survival Smoke OK | Chunks: {} (GreedyQuads: {}, MegaVboKB: {}) | StarterMobs: {} | Brewing+40Effects+AreaCloud+TippedArrow: true | Enchanting+Anvil+Grindstone+XpOrb+Farming: true | Sounds+OggCatalog+Skins64x64+Capes: true | Fluids+Buckets+Obsidian: true | BlockStatePlacement+DoubleSlab+TopStairs: true | ContainerWindows+RecipeBook: true | MiningCracks+Durability+SneakPose: true | Effects+BedSleep+Armor+XP+3DArrow+Door: true | BreakParticles+ItemPickup: true | WeatherRain: true | PvP+Respawn: true | EntityParticleTris: {} | PlayableUiVerts: {}",
+        "Phase 20 Playable Survival Smoke OK | Chunks: {} (GreedyQuads: {}, MegaVboKB: {}) | StarterMobs: {} | Boats+Minecarts+Rails+Horse+Donkey+MountUI+Leads+Fishing: true | Brewing+40Effects+AreaCloud+TippedArrow: true | Enchanting+Anvil+Grindstone+XpOrb+Farming: true | Sounds+OggCatalog+Skins64x64+Capes: true | Fluids+Buckets+Obsidian: true | BlockStatePlacement+DoubleSlab+TopStairs: true | ContainerWindows+RecipeBook: true | MiningCracks+Durability+SneakPose: true | Effects+BedSleep+Armor+XP+3DArrow+Door: true | BreakParticles+ItemPickup: true | WeatherRain: true | PvP+Respawn: true | EntityParticleTris: {} | PlayableUiVerts: {}",
         boot_a.raw_chunk_packets.len(),
         initial_quads,
         (mega.vertices.len() * std::mem::size_of::<ground_world::mesh::PackedVoxelVertex>()) / 1024,
@@ -3476,6 +4225,11 @@ async fn main() -> Result<()> {
                         apply_entity_metadata_to_visual(&mut vis, meta);
                     }
                 }
+                for (eeid, slots) in &bootstrap.initial_entity_equipment {
+                    if *eeid == e.entity_id {
+                        apply_entity_equipment_to_visual(&mut vis, slots);
+                    }
+                }
                 vis
             })
             .collect();
@@ -3535,6 +4289,8 @@ async fn main() -> Result<()> {
                 initial_entities: initial_entities.clone(),
                 initial_players: bootstrap.initial_players.clone(),
                 initial_inventory: bootstrap.initial_inventory,
+                initial_entity_links: bootstrap.initial_entity_links.clone(),
+                initial_passengers: bootstrap.initial_passengers.clone(),
                 local_entity_id: bootstrap.join_info.entity_id,
                 local_uuid: finished.uuid,
                 spawn_feet: bootstrap.spawn.position,
@@ -4008,6 +4764,8 @@ async fn connect_and_enter_world(
             initial_entities: initial_entities.clone(),
             initial_players: bootstrap.initial_players.clone(),
             initial_inventory: bootstrap.initial_inventory,
+            initial_entity_links: bootstrap.initial_entity_links.clone(),
+            initial_passengers: bootstrap.initial_passengers.clone(),
             local_entity_id: bootstrap.join_info.entity_id,
             local_uuid: finished.uuid,
             spawn_feet: bootstrap.spawn.position,

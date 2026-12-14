@@ -1,11 +1,11 @@
 # FEATURES.md — Solara-Ground Feature Matrix
 
 > **Target Minecraft Version:** Java Edition **`26.3`** (*Wilderness Bound*, Protocol **`777`**)  
-> **Current Baseline:** `Stage 2 — Phase 19 Complete (Phases 0–19)`
+> **Current Baseline:** `Stage 2 — Phase 20 Complete (Phases 0–20)`
 
 ---
 
-## 1. Implemented & Verified Features (`Phases 0–19`)
+## 1. Implemented & Verified Features (`Phases 0–20`)
 
 ### Protocol, Authentication & Asset Safety
 - [x] Connects to standard MC `26.3` (`777`) servers (Vanilla, Paper, Purpur, Velocity/BungeeCord, `Solara-Sky`)
@@ -41,18 +41,19 @@
 - [x] **Phase 17 Title Screen, Singleplayer Local Server Launch, Multiplayer Server List, Options/Keybinds (`options.txt`) & Full `F3` Debug Screen:** Launching `solara-ground` without `--connect` (or with `--menu`) opens the interactive Title Screen (`SINGLEPLAYER`, `MULTIPLAYER`, `OPTIONS...`, `QUIT GAME`); Multiplayer manages a persistent `servers.dat` list with Add/Edit/Delete, Direct Connect, and live async MC `26.3` Status pings (MOTD, player count, latency); Singleplayer manages local `worlds/` (Create/Load/Delete with safe path-traversal guards) and spawns a locally installed `solara-sky` binary bound strictly to `127.0.0.1` (`--singleplayer-local`) with graceful save & shutdown on disconnect; Options persists Video (Render Distance, FOV, GUI Scale, VSync, Max FPS), Audio (Master + 8 category sliders wired live into `ground-audio::CategoryVolumes`), and Controls (Mouse Sensitivity + interactive 12-action keybind remapping) to `options.txt`; clickable `Esc` Pause menu (`Resume`, `Options`, `Mode`, `Disconnect to Title`, `Quit`); and full two-column Vanilla-style `F3` Debug Overlay displaying FPS/frametime, VSync/cap, section culling stats, XYZ/block/chunk coords, facing yaw/pitch, light/biome, day clock, display/FOV/RD, and targeted block state properties
 - [x] **Phase 18 Enchanting, Anvil & Grindstone Screens, Glint Shader, XP Orbs, Crop Stages & Baby Mob Models:** Decodes full MC `26.3` `DATA_COMPONENT_TYPE` item components (`damage=3`, `custom_name=6`, `enchantments=13`, `repair_cost=19`, `glint_override=21`, `stored_enchantments=45`), `EntityMetadataUpdate` (`DATA_BABY_ID=16`, Sheep `DATA_WOOL_ID=18`, `EXPERIENCE_ORB` `DATA_VALUE=8`), and `ENTITY_EVENT` (`0x22`), and encodes `CONTAINER_BUTTON_CLICK` (`0x11`), `RENAME_ITEM` (`0x31`), and `INTERACT` (`0x1A`); renders interactive Enchanting Table (`menu_type=13` with 3 clickable offer cards, level badges & enchantment clues), Anvil (`menu_type=8` with editable rename box & green/red XP cost banner), and Grindstone (`menu_type=15`) screens; renders animated purple glint shimmer on hotbar/container slots + multi-line enchantment/custom-name tooltips in `ground-ui` and a dedicated GPU scrolling additive glint shader (`glint.wgsl`) for 3D enchanted held/dropped items; adds procedural non-cube models for all crop stages (`wheat`/`carrots`/`potatoes` `0..=7`, `beetroots` `0..=3`), `farmland` (`moisture=0..=7`), `enchanting_table`, `anvil`/`chipped_anvil`/`damaged_anvil`, and `grindstone`; renders glowing 3D `EXPERIENCE_ORB`s, `0.50x` baby mobs with `0.78x` heads, sheared Sheep models, and love hearts (`ENTITY_EVENT(18)`) + Bone Meal sparkles (`LEVEL_EVENT(1505)`)
 - [x] **Phase 19 Brewing Stand GUI, All `40` Effect Icons, Splash/Lingering Clouds & Tipped Arrows:** Full `40`-effect `mob_effect_badge` & `46`-potion `potion_color_and_name` lookup tables in `ground-data`; movement (`Speed`/`Slowness`), jump (`Jump Boost`), fall (`Slow Falling`), mining (`Haste`/`Conduit Power`/`Mining Fatigue`), and vision (`Night Vision`, `Blindness`/`Darkness`) modifiers in `ground-effects`, `ground-world` (`physics.rs` / `mining.rs`), and `ground-client`; interactive `ContainerMenuKind::BrewingStand` (`menu_type=11`, `5` station slots + Blaze Powder fuel bar + brewing countdown progress arrow + dynamic potion tooltips) in `ground-ui` & `ground-render`; `DATA_COMPONENT_POTION_CONTENTS_ID=53` and `EntityMetadataUpdate` serializers (`3`/`7`/`8`/`9`: cloud radius/waiting/color, tipped arrow color, thrown potion item stack, invisible & glowing shared flags) in `ground-protocol`; procedural 3D `brewing_stand` model in `ground-world`; potion splash bursts & swirling area clouds (`LEVEL_EVENT 2002`) in `ground-particles`; and `SPLASH_POTION` / `LINGERING_POTION` / `AREA_EFFECT_CLOUD` / tinted `ARROW` 3D rendering in `ground-render`
+- [x] **Phase 20 Boat, Minecart & Rail Meshes, Mount Controls/Jump Bar/Chest UI, Leads & 3D Fishing Bobber + Line:** Boat/ChestBoat/Minecart/Equine/`FISHING_BOBBER`/`LEASH_KNOT` hitboxes & type predicates (`ground-data`); MC `26.3` `MOUNT_SCREEN_OPEN` (`0x2A`), `MOVE_VEHICLE` (`s2c 0x3A`/`c2s 0x22`), `SET_ENTITY_LINK` (`0x66`), `SET_EQUIPMENT` (`0x68`), `SET_PASSENGERS` (`0x6D`), `PADDLE_BOAT` (`0x23`), `PLAYER_COMMAND` (`0x2A`) & Boat/FishingHook/Horse metadata (`ground-protocol`); procedural 3D `rail`/`powered_rail`/`detector_rail`/`activator_rail` straight/curved/slope models & passability (`ground-world`); `ContainerMenuKind::Mount { columns }` (`2 + columns*3 + 36`), Mount Jump Charge bar & riding HUD hint (`ground-ui`); 3D wood Boats + animated oars + Chest Boats, Minecarts + Chest/Furnace/TNT/Hopper cargo, Equine models + saddle/armor/chest bags, `FISHING_BOBBER` & 3D `rope_target` fishing line / catenary Leash ropes (`ground-render`); and live vehicle steering, `PADDLE_BOAT`, `Space` jump bar, `E` mount chest, `Shift` dismount & Fishing Rod cast/reel (`ground-client`)
 
 ---
 
 ## 2. Partially Implemented Mechanics (Scoped for Upcoming Phases)
 
-- **Vehicles, Mounts, Dimensions & Launcher Integration:** Boats/minecarts/horses/fishing arrive in **Phase 20**; **Solara Launcher** wiring remains intentionally deferred until **Phase 45**.
+- **Dimensions & Launcher Integration:** Nether/End/Boss visuals arrive in **Phases 21–24**; **Solara Launcher** wiring remains intentionally deferred until **Phase 45**.
 
 ---
 
-## 3. Planned Features (`Phases 20–45`)
+## 3. Planned Features (`Phases 21–45`)
 
-See [PHASES.md](./PHASES.md) and [ROADMAP.md](./ROADMAP.md) for the complete `46`-phase, 7-stage plan to reach **100% Vanilla `26.3` client parity** and extreme Rust/GPU optimization. **Stage 0 (`Phases 0–10`)**, **Stage 1 (`Phases 11–18`)**, and **Stage 2 Phase 19 (Brewing UI & `40` Effects)** are now **complete**. Remaining **Stage 2 (`Phases 20–25`)** covers Boats/Minecarts/Mounts/Fishing, Nether/End visuals + Wither/Ender Dragon/Elytra, and Advancements/Hardcore/Spectator.
+See [PHASES.md](./PHASES.md) and [ROADMAP.md](./ROADMAP.md) for the complete `46`-phase, 7-stage plan to reach **100% Vanilla `26.3` client parity** and extreme Rust/GPU optimization. **Stage 0 (`Phases 0–10`)**, **Stage 1 (`Phases 11–18`)**, and **Stage 2 Phases 19–20** are now **complete**. Remaining **Stage 2 (`Phases 21–25`)** covers Nether/End visuals + Wither/Ender Dragon/Elytra, and Advancements/Hardcore/Spectator.
 
 ---
 
