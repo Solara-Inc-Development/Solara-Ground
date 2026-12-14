@@ -64,6 +64,43 @@ fn to_scene_item(st: DecodedItemStack) -> SceneItemStack {
         enchantments: st.enchantments,
         glint,
         custom_name: st.custom_name,
+        potion_id: st.potion_id,
+    }
+}
+
+fn argb_u32_to_rgba(argb: u32) -> [u8; 4] {
+    [
+        ((argb >> 16) & 0xFF) as u8,
+        ((argb >> 8) & 0xFF) as u8,
+        (argb & 0xFF) as u8,
+        255,
+    ]
+}
+
+fn apply_entity_metadata_to_visual(
+    vis: &mut RemoteEntityVisual,
+    meta: &ground_protocol::config_play::EntityMetadataUpdate,
+) {
+    if let Some(b) = meta.is_baby {
+        vis.is_baby = b;
+    }
+    if let Some(sh) = meta.sheared {
+        vis.sheared = sh;
+    }
+    if let Some(xv) = meta.xp_value {
+        vis.xp_value = xv;
+    }
+    vis.invisible = meta.invisible;
+    vis.glowing = meta.glowing;
+    if let Some(radius) = meta.cloud_radius {
+        vis.cloud_radius = radius;
+    }
+    if let Some(col) = meta.cloud_color {
+        vis.effect_color = Some(argb_u32_to_rgba(col as u32));
+    } else if let Some(ac) = meta.arrow_effect_color {
+        vis.effect_color = Some(argb_u32_to_rgba(ac as u32));
+    } else if let Some((_, Some(pid))) = meta.item_potion {
+        vis.effect_color = Some(ground_data::potion_color_and_name(pid).0);
     }
 }
 
@@ -492,6 +529,7 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
 
         rt.block_on(async move {
             let mut body = PlayerBody::new(spawn_feet);
+            let mut net_effects = ground_effects::ClientEffects::new();
             let mut mining_tracker = ClientMiningTracker::new();
             let local_assets = LocalMojangAssets::open(&assets_dir, None).ok();
             let mut sfx = SoundTriggerQueue::new(&assets_dir);
@@ -550,9 +588,19 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                         ).await;
                                     }
                                     last_yaw_deg = yaw_deg;
+                                    net_effects.step(dt as f32);
 
                                     let effective_eye = if survival_physics {
-                                        body.step_with_sneak(&world_map, wish_xz, jump, sneak, dt);
+                                        body.step_with_effects(
+                                            &world_map,
+                                            wish_xz,
+                                            jump,
+                                            sneak,
+                                            f64::from(net_effects.speed_multiplier()),
+                                            f64::from(net_effects.jump_velocity_bonus()),
+                                            net_effects.has_slow_falling(),
+                                            dt,
+                                        );
                                         let _ = scene_tx.send(RenderSceneUpdate::SneakState(body.sneaking));
                                         let _ = scene_tx.send(RenderSceneUpdate::FluidEnv {
                                             head_in_water: body.head_in_water,
@@ -612,7 +660,14 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                     });
                                     let held_item = inv_items[selected_slot.min(8)];
                                     let (cat, tier, spd) = item_tool_spec(held_item);
-                                    let mining_events = mining_tracker.step(
+                                    let mining_effect_mult = net_effects.mining_speed_multiplier(
+                                        if survival_physics {
+                                            body.head_in_water
+                                        } else {
+                                            false
+                                        },
+                                    );
+                                    let mining_events = mining_tracker.step_with_effect_mult(
                                         holding_attack && !entity_blocking,
                                         !survival_physics,
                                         ray_mining,
@@ -621,6 +676,7 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                         spd,
                                         if survival_physics { body.on_ground } else { true },
                                         if survival_physics { body.in_water } else { false },
+                                        mining_effect_mult,
                                         dt as f32,
                                     );
                                     for mev in mining_events {
@@ -751,24 +807,67 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                             .await;
                                         continue;
                                     }
-                                    let hit_fluid_sources = inv_items[last_selected_slot.min(8)] == item_id::BUCKET;
+                                    let held_right_item = inv_items[last_selected_slot.min(8)];
+                                    let holding_potion_item = matches!(
+                                        held_right_item,
+                                        item_id::POTION
+                                            | item_id::SPLASH_POTION
+                                            | item_id::LINGERING_POTION
+                                    );
+                                    let hit_fluid_sources = held_right_item == item_id::BUCKET;
                                     if let Some(hit) = raycast_blocks_with_fluids(&world_map, eye_pos, look_dir, 6.0, hit_fluid_sources) {
-                                        sfx.trigger_spatial(
-                                            SfxEvent::BlockPlace,
-                                            [eye_pos[0] as f32, eye_pos[1] as f32, eye_pos[2] as f32],
-                                            [hit.adjacent_pos.0 as f32, hit.adjacent_pos.1 as f32, hit.adjacent_pos.2 as f32],
+                                        let aimed_state = world_map.get_block(
+                                            hit.block_pos.0,
+                                            hit.block_pos.1,
+                                            hit.block_pos.2,
                                         );
-                                        let seq = next_seq;
-                                        next_seq += 1;
-                                        let _ = conn.send_packet(
-                                            c2s::USE_ITEM_ON,
-                                            &encode_use_item_on_cursor(
-                                                hit.block_pos,
-                                                hit.face_direction,
-                                                hit.hit_cursor,
-                                                seq,
-                                            ),
-                                        ).await;
+                                        let aimed_station = ground_world::generated_blocks::block_by_state_id(aimed_state)
+                                            .is_some_and(|b| {
+                                                matches!(
+                                                    b.name,
+                                                    "minecraft:brewing_stand"
+                                                        | "minecraft:crafting_table"
+                                                        | "minecraft:furnace"
+                                                        | "minecraft:blast_furnace"
+                                                        | "minecraft:smoker"
+                                                        | "minecraft:chest"
+                                                        | "minecraft:trapped_chest"
+                                                        | "minecraft:ender_chest"
+                                                        | "minecraft:enchanting_table"
+                                                        | "minecraft:anvil"
+                                                        | "minecraft:chipped_anvil"
+                                                        | "minecraft:damaged_anvil"
+                                                        | "minecraft:grindstone"
+                                                        | "minecraft:oak_door"
+                                                        | "minecraft:red_bed"
+                                                )
+                                            });
+                                        if holding_potion_item && !aimed_station {
+                                            sfx.trigger_spatial(SfxEvent::BowShoot, [0.0; 3], [0.0; 3]);
+                                            let seq = next_seq;
+                                            next_seq += 1;
+                                            let _ = conn.send_packet(
+                                                c2s::USE_ITEM,
+                                                &encode_use_item_air(seq, yaw_deg, pitch_deg),
+                                            ).await;
+                                        } else {
+                                            sfx.trigger_spatial(
+                                                SfxEvent::BlockPlace,
+                                                [eye_pos[0] as f32, eye_pos[1] as f32, eye_pos[2] as f32],
+                                                [hit.adjacent_pos.0 as f32, hit.adjacent_pos.1 as f32, hit.adjacent_pos.2 as f32],
+                                            );
+                                            let seq = next_seq;
+                                            next_seq += 1;
+                                            let _ = conn.send_packet(
+                                                c2s::USE_ITEM_ON,
+                                                &encode_use_item_on_cursor(
+                                                    hit.block_pos,
+                                                    hit.face_direction,
+                                                    hit.hit_cursor,
+                                                    seq,
+                                                ),
+                                            ).await;
+                                        }
                                     } else {
                                         sfx.trigger_spatial(SfxEvent::BowShoot, [0.0; 3], [0.0; 3]);
                                         let seq = next_seq;
@@ -1027,10 +1126,16 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                 entity_id,
                                 on_fire,
                                 sneaking,
+                                invisible,
+                                glowing,
                                 air_supply,
                                 is_baby,
                                 sheared,
                                 xp_value,
+                                cloud_radius,
+                                cloud_color,
+                                arrow_effect_color,
+                                item_potion,
                                 ..
                             } => {
                                 if entity_id == local_entity_id {
@@ -1040,6 +1145,8 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                     });
                                 } else if let Some(e) = entities.get_mut(&entity_id) {
                                     e.sneaking = sneaking;
+                                    e.invisible = invisible;
+                                    e.glowing = glowing;
                                     if let Some(b) = is_baby {
                                         e.is_baby = b;
                                     }
@@ -1048,6 +1155,16 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                     }
                                     if let Some(xv) = xp_value {
                                         e.xp_value = xv;
+                                    }
+                                    if let Some(r) = cloud_radius {
+                                        e.cloud_radius = r;
+                                    }
+                                    if let Some(c) = cloud_color {
+                                        e.effect_color = Some(argb_u32_to_rgba(c));
+                                    } else if let Some(ac) = arrow_effect_color {
+                                        e.effect_color = Some(argb_u32_to_rgba(ac as u32));
+                                    } else if let Some(pid) = item_potion {
+                                        e.effect_color = Some(ground_data::potion_color_and_name(pid).0);
                                     }
                                     let _ = scene_tx.send(RenderSceneUpdate::Entities(entities.values().copied().collect()));
                                 }
@@ -1242,6 +1359,12 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                             PlayServerEvent::LevelEvent { event_type: 1505, pos, .. } => {
                                 let _ = scene_tx.send(RenderSceneUpdate::BoneMealParticles([pos.0, pos.1, pos.2]));
                             }
+                            PlayServerEvent::LevelEvent { event_type: 2002, pos, data } => {
+                                let _ = scene_tx.send(RenderSceneUpdate::PotionSplashParticles {
+                                    pos: Vec3::new(pos.0 as f32 + 0.5, pos.1 as f32 + 0.3, pos.2 as f32 + 0.5),
+                                    rgba: argb_u32_to_rgba(data as u32),
+                                });
+                            }
                             PlayServerEvent::WeatherRain(raining) => {
                                 let _ = scene_tx.send(RenderSceneUpdate::WeatherRain(raining));
                             }
@@ -1262,6 +1385,7 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                 amplifier,
                                 duration_ticks,
                             } if entity_id == local_entity_id => {
+                                net_effects.apply_or_refresh(effect_id, amplifier, duration_ticks);
                                 let _ = scene_tx.send(RenderSceneUpdate::MobEffectUpdate {
                                     effect_id,
                                     amplifier,
@@ -1272,6 +1396,7 @@ fn spawn_live_network_bridge(mut conn: ClientConnection, init: LiveBridgeInit) -
                                 entity_id,
                                 effect_id,
                             } if entity_id == local_entity_id => {
+                                net_effects.remove(effect_id);
                                 let _ = scene_tx.send(RenderSceneUpdate::MobEffectRemove(effect_id));
                             }
                             PlayServerEvent::CommandSuggestions { matches, .. } => {
@@ -2764,9 +2889,280 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
         bail!("expected bone_meal on wheat[age=0] to grow wheat to age >= 2");
     }
 
+    // 12. Phase 19 Live E2E: Brewing Stand (Menu 11), Fuel+Reagent+Bottle Tick,
+    //     Lingering Poison Cloud (AreaEffectCloud + EntityEffect + LevelEvent 2002), & Drink Potion!
+    conn_a
+        .send_packet(
+            c2s::CHAT_COMMAND,
+            &encode_chat_command("difficulty peaceful"),
+        )
+        .await?;
+    conn_a
+        .send_packet(c2s::CHAT_COMMAND, &encode_chat_command("kill"))
+        .await?;
+    conn_a
+        .send_packet(c2s::CLIENT_COMMAND, &encode_perform_respawn())
+        .await?;
+    for _ in 0..1024 {
+        if let PlayServerEvent::SetHealth { health, .. } = read_next_play_event(&mut conn_a).await?
+            && (health - 20.0).abs() < 1e-4
+        {
+            break;
+        }
+    }
+    conn_a
+        .send_packet(
+            c2s::MOVE_PLAYER_POS_ROT,
+            &encode_move_player_pos_rot([5.5, -58.0, 8.5], 0.0, 88.0, true),
+        )
+        .await?;
+    conn_a
+        .send_packet(c2s::CHAT_COMMAND, &encode_chat_command("clear"))
+        .await?;
+    conn_a
+        .send_packet(c2s::SET_CARRIED_ITEM, &encode_set_carried_item(0))
+        .await?;
+    conn_a
+        .send_packet(
+            c2s::CHAT_COMMAND,
+            &encode_chat_command("give blaze_powder 4"),
+        )
+        .await?;
+    conn_a
+        .send_packet(
+            c2s::CHAT_COMMAND,
+            &encode_chat_command("give nether_wart 4"),
+        )
+        .await?;
+    conn_a
+        .send_packet(c2s::CHAT_COMMAND, &encode_chat_command("give potion water"))
+        .await?;
+    conn_a
+        .send_packet(
+            c2s::CHAT_COMMAND,
+            &encode_chat_command("setblock 5 -58 12 brewing_stand"),
+        )
+        .await?;
+    conn_a
+        .send_packet(c2s::USE_ITEM_ON, &encode_use_item_on((5, -58, 12), 1, 102))
+        .await?;
+
+    let mut brew_cid = None;
+    let mut brew_sid = 0;
+    let mut blaze_slot = None;
+    let mut wart_slot = None;
+    let mut water_potion_slot = None;
+    for _ in 0..1024 {
+        match read_next_play_event(&mut conn_a).await? {
+            PlayServerEvent::OpenScreen {
+                container_id,
+                menu_type: 11,
+                ..
+            } => brew_cid = Some(container_id),
+            PlayServerEvent::ContainerSetContent {
+                container_id,
+                state_id,
+                items,
+                ..
+            } if Some(container_id) == brew_cid => {
+                brew_sid = state_id;
+                blaze_slot = items
+                    .iter()
+                    .position(|it| it.item_id == item_id::BLAZE_POWDER);
+                wart_slot = items
+                    .iter()
+                    .position(|it| it.item_id == item_id::NETHER_WART);
+                water_potion_slot = items.iter().position(|it| it.item_id == item_id::POTION);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let bcid = brew_cid.context("expected OPEN_SCREEN (menu 11 = BrewingStand)")?;
+    let b_s = blaze_slot.context("expected blaze_powder in BrewingStand player slots")?;
+    let w_s = wart_slot.context("expected nether_wart in BrewingStand player slots")?;
+    let p_s = water_potion_slot.context("expected potion water in BrewingStand player slots")?;
+
+    // Pickup+place blaze_powder -> fuel(4), nether_wart -> reagent(3), potion(water) -> bottle(0)
+    for (src_slot, dst_slot) in [(b_s, 4i16), (w_s, 3i16), (p_s, 0i16)] {
+        conn_a
+            .send_packet(
+                c2s::CONTAINER_CLICK,
+                &encode_container_click(bcid, brew_sid, src_slot as i16, 0, 0, (0, 0)),
+            )
+            .await?;
+        brew_sid += 1;
+        conn_a
+            .send_packet(
+                c2s::CONTAINER_CLICK,
+                &encode_container_click(bcid, brew_sid, dst_slot, 0, 0, (0, 0)),
+            )
+            .await?;
+        brew_sid += 1;
+    }
+
+    let mut saw_brew_progress = false;
+    let mut saw_brew_fuel = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::ContainerSetData {
+            container_id,
+            id,
+            value,
+        } = read_next_play_event(&mut conn_a).await?
+            && container_id == bcid
+        {
+            if id == 0 && value > 0 {
+                saw_brew_progress = true;
+            }
+            if id == 1 && (1..=20).contains(&value) {
+                saw_brew_fuel = true;
+            }
+            if saw_brew_progress && saw_brew_fuel {
+                break;
+            }
+        }
+    }
+    if !saw_brew_progress || !saw_brew_fuel {
+        bail!(
+            "expected Brewing Stand CONTAINER_SET_DATA active brew_time>0 ({saw_brew_progress}) & fuel in 1..=20 ({saw_brew_fuel})"
+        );
+    }
+    conn_a
+        .send_packet(c2s::CONTAINER_CLOSE, &encode_container_close(bcid))
+        .await?;
+
+    // Give lingering_potion poison, throw at feet -> live AreaEffectCloud + LevelEvent(2002) + Poison effect!
+    conn_a
+        .send_packet(c2s::CHAT_COMMAND, &encode_chat_command("clear"))
+        .await?;
+    conn_a
+        .send_packet(c2s::SET_CARRIED_ITEM, &encode_set_carried_item(0))
+        .await?;
+    conn_a
+        .send_packet(
+            c2s::CHAT_COMMAND,
+            &encode_chat_command("give lingering_potion poison"),
+        )
+        .await?;
+    let mut got_lingering = false;
+    for _ in 0..1024 {
+        if let PlayServerEvent::SetPlayerInventory { slot: 0, item } =
+            read_next_play_event(&mut conn_a).await?
+            && item.item_id == item_id::LINGERING_POTION
+            && item.potion_id == Some(28)
+        {
+            got_lingering = true;
+            break;
+        }
+    }
+    if !got_lingering {
+        bail!("expected /give lingering_potion poison to set slot 0 with potion_id=28");
+    }
+    conn_a
+        .send_packet(
+            c2s::MOVE_PLAYER_POS_ROT,
+            &encode_move_player_pos_rot([5.5, -58.0, 8.5], 0.0, 88.0, true),
+        )
+        .await?;
+    conn_a
+        .send_packet(c2s::USE_ITEM, &encode_use_item_air(103, 0.0, 88.0))
+        .await?;
+    let mut saw_area_cloud = false;
+    let mut saw_splash_2002 = false;
+    let mut saw_poison_effect = false;
+    for _ in 0..2048 {
+        match read_next_play_event(&mut conn_a).await? {
+            PlayServerEvent::AddEntity(ent)
+                if ent.entity_type
+                    == ground_data::generated_entities::id::AREA_EFFECT_CLOUD as i32 =>
+            {
+                saw_area_cloud = true;
+            }
+            PlayServerEvent::LevelEvent {
+                event_type: 2002, ..
+            } => {
+                saw_splash_2002 = true;
+            }
+            PlayServerEvent::UpdateMobEffect {
+                entity_id,
+                effect_id: 18,
+                ..
+            } if entity_id == boot_a.join_info.entity_id => {
+                saw_poison_effect = true;
+            }
+            _ => {}
+        }
+        if saw_area_cloud && saw_splash_2002 && saw_poison_effect {
+            break;
+        }
+    }
+    if !saw_area_cloud || !saw_splash_2002 || !saw_poison_effect {
+        bail!(
+            "expected lingering poison throw to spawn AreaEffectCloud ({saw_area_cloud}), LevelEvent 2002 ({saw_splash_2002}), and Poison effect 18 ({saw_poison_effect})"
+        );
+    }
+
+    // Drink Potion of Swiftness -> Speed (effect 0) + empty glass_bottle returned in hand!
+    conn_a
+        .send_packet(
+            c2s::CHAT_COMMAND,
+            &encode_chat_command("give potion swiftness"),
+        )
+        .await?;
+    for _ in 0..1024 {
+        if let PlayServerEvent::SetPlayerInventory { slot: 0, item } =
+            read_next_play_event(&mut conn_a).await?
+            && item.item_id == item_id::POTION
+        {
+            break;
+        }
+    }
+    conn_a
+        .send_packet(c2s::USE_ITEM, &encode_use_item_air(104, 0.0, 0.0))
+        .await?;
+    let mut saw_speed_effect = false;
+    let mut saw_empty_bottle = false;
+    for _ in 0..1024 {
+        match read_next_play_event(&mut conn_a).await? {
+            PlayServerEvent::UpdateMobEffect {
+                entity_id,
+                effect_id: 0,
+                ..
+            } if entity_id == boot_a.join_info.entity_id => {
+                saw_speed_effect = true;
+            }
+            PlayServerEvent::SetPlayerInventory { slot: 0, item }
+                if item.item_id == item_id::GLASS_BOTTLE =>
+            {
+                saw_empty_bottle = true;
+            }
+            _ => {}
+        }
+        if saw_speed_effect && saw_empty_bottle {
+            break;
+        }
+    }
+    if !saw_speed_effect || !saw_empty_bottle {
+        bail!(
+            "expected drinking Potion of Swiftness to grant Speed ({saw_speed_effect}) and return glass_bottle ({saw_empty_bottle})"
+        );
+    }
+
+    // Verify procedural BrewingStand model, splash particles, 3D AreaEffectCloud/Potion, and BrewingStand UI
+    let mut brew_sec = ground_world::ChunkSection::new_air();
+    let brewing_stand_state =
+        ground_world::generated_blocks::default_state_by_name("brewing_stand")
+            .context("missing generated brewing_stand block state")?;
+    brew_sec.set(8, 2, 8, brewing_stand_state);
+    let brew_mesh = ground_world::mesh::mesh_section(&brew_sec);
+    if brew_mesh.indices.is_empty() {
+        bail!("expected procedural 3D BrewingStand block mesh to produce triangles");
+    }
+
     // Exercise 3D entities (including Chicken/Skeleton/Spider/Creeper/Arrow) + 3D particles/rain + F5 local player + UI
     let mut pw = ground_particles::ParticleWorld::new();
     pw.spawn_block_break([8, -59, 7], [128, 128, 132, 255]);
+    pw.spawn_potion_splash(Vec3::new(5.5, -57.7, 12.5), [135, 163, 99, 255]);
     pw.set_raining(true);
     pw.step(0.05, Vec3::new(8.0, -56.0, 8.0));
     let (_everts, eidx) = build_scene_entities_particles_and_outline_mesh(
@@ -2827,6 +3223,21 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
                 xp_value: 5,
                 ..Default::default()
             },
+            RemoteEntityVisual {
+                entity_id: 9007,
+                entity_type: ground_data::generated_entities::id::SPLASH_POTION,
+                feet_pos: Vec3::new(5.5, -56.8, 11.5),
+                effect_color: Some([51, 235, 255, 255]),
+                ..Default::default()
+            },
+            RemoteEntityVisual {
+                entity_id: 9008,
+                entity_type: ground_data::generated_entities::id::AREA_EFFECT_CLOUD,
+                feet_pos: Vec3::new(5.5, -58.0, 12.5),
+                cloud_radius: 2.5,
+                effect_color: Some([135, 163, 99, 255]),
+                ..Default::default()
+            },
         ],
         Some(RemoteEntityVisual {
             entity_id: -1,
@@ -2865,13 +3276,35 @@ async fn run_multiplayer_smoke(host: &str, port: u16) -> Result<()> {
             ("NIGHT VIS 30S".into(), [112, 242, 148, 245]),
         ],
         chat_lines: vec![
-            "Playable Phase 18 Enchanting, Anvil, Grindstone, XP Orbs & Farming verified!".into(),
+            "Playable Phase 19 Brewing, All 40 Effects, Splash/Lingering Potions & Tipped Arrows verified!"
+                .into(),
         ],
         ..Default::default()
     });
+    let brew_base_ui_verts = build_full_ui_vertices(&HudModel {
+        width: 1280,
+        height: 720,
+        ..Default::default()
+    });
+    let brew_ui_verts = build_full_ui_vertices(&HudModel {
+        width: 1280,
+        height: 720,
+        container: ground_ui::ContainerWindowModel {
+            open: true,
+            menu: ground_ui::ContainerMenuKind::BrewingStand,
+            title: "Brewing Stand".into(),
+            slots: vec![ground_ui::UiSlotDisplay::default(); 41],
+            brewing_data: [200, 19, 400, 20],
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    if brew_ui_verts.len() <= brew_base_ui_verts.len() {
+        bail!("expected BrewingStand overlay UI to add fuel/brew progress & slot geometry");
+    }
 
     println!(
-        "Phase 18 Playable Survival Smoke OK | Chunks: {} (GreedyQuads: {}, MegaVboKB: {}) | StarterMobs: {} | Enchanting+Anvil+Grindstone+XpOrb+Farming: true | Sounds+OggCatalog+Skins64x64+Capes: true | Fluids+Buckets+Obsidian: true | BlockStatePlacement+DoubleSlab+TopStairs: true | ContainerWindows+RecipeBook: true | MiningCracks+Durability+SneakPose: true | Effects+BedSleep+Armor+XP+3DArrow+Door: true | BreakParticles+ItemPickup: true | WeatherRain: true | PvP+Respawn: true | EntityParticleTris: {} | PlayableUiVerts: {}",
+        "Phase 19 Playable Survival Smoke OK | Chunks: {} (GreedyQuads: {}, MegaVboKB: {}) | StarterMobs: {} | Brewing+40Effects+AreaCloud+TippedArrow: true | Enchanting+Anvil+Grindstone+XpOrb+Farming: true | Sounds+OggCatalog+Skins64x64+Capes: true | Fluids+Buckets+Obsidian: true | BlockStatePlacement+DoubleSlab+TopStairs: true | ContainerWindows+RecipeBook: true | MiningCracks+Durability+SneakPose: true | Effects+BedSleep+Armor+XP+3DArrow+Door: true | BreakParticles+ItemPickup: true | WeatherRain: true | PvP+Respawn: true | EntityParticleTris: {} | PlayableUiVerts: {}",
         boot_a.raw_chunk_packets.len(),
         initial_quads,
         (mega.vertices.len() * std::mem::size_of::<ground_world::mesh::PackedVoxelVertex>()) / 1024,
@@ -3038,17 +3471,9 @@ async fn main() -> Result<()> {
                     sneaking: false,
                     ..Default::default()
                 };
-                for &(meid, meta) in &bootstrap.initial_entity_metadata {
-                    if meid == e.entity_id {
-                        if let Some(b) = meta.is_baby {
-                            vis.is_baby = b;
-                        }
-                        if let Some(sh) = meta.sheared {
-                            vis.sheared = sh;
-                        }
-                        if let Some(xv) = meta.xp_value {
-                            vis.xp_value = xv;
-                        }
+                for (meid, meta) in &bootstrap.initial_entity_metadata {
+                    if *meid == e.entity_id {
+                        apply_entity_metadata_to_visual(&mut vis, meta);
                     }
                 }
                 vis
@@ -3552,17 +3977,9 @@ async fn connect_and_enter_world(
                 sneaking: false,
                 ..Default::default()
             };
-            for &(meid, meta) in &bootstrap.initial_entity_metadata {
-                if meid == e.entity_id {
-                    if let Some(b) = meta.is_baby {
-                        vis.is_baby = b;
-                    }
-                    if let Some(sh) = meta.sheared {
-                        vis.sheared = sh;
-                    }
-                    if let Some(xv) = meta.xp_value {
-                        vis.xp_value = xv;
-                    }
+            for (meid, meta) in &bootstrap.initial_entity_metadata {
+                if *meid == e.entity_id {
+                    apply_entity_metadata_to_visual(&mut vis, meta);
                 }
             }
             vis

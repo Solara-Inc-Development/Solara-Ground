@@ -277,6 +277,35 @@ impl ClientMiningTracker {
         in_water: bool,
         dt_secs: f32,
     ) -> Vec<MiningNetworkEvent> {
+        self.step_with_effect_mult(
+            holding_attack,
+            creative_mode,
+            ray_target,
+            held_tool,
+            held_tier,
+            tool_speed,
+            on_ground,
+            in_water,
+            1.0,
+            dt_secs,
+        )
+    }
+
+    /// Steps client mining with potion mining speed modifiers (`Haste`, `Conduit Power`, `Mining Fatigue`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_with_effect_mult(
+        &mut self,
+        holding_attack: bool,
+        creative_mode: bool,
+        ray_target: Option<((i32, i32, i32), u8, u32)>,
+        held_tool: MiningTool,
+        held_tier: MiningTier,
+        tool_speed: f32,
+        on_ground: bool,
+        in_water: bool,
+        effect_speed_mult: f32,
+        dt_secs: f32,
+    ) -> Vec<MiningNetworkEvent> {
         let mut out = Vec::new();
         if self.cooldown_secs > 0.0 {
             self.cooldown_secs = (self.cooldown_secs - dt_secs).max(0.0);
@@ -331,6 +360,7 @@ impl ClientMiningTracker {
             // Unbreakable block (e.g., bedrock)
             return out;
         };
+        let inc_per_tick = inc_per_tick * effect_speed_mult.max(0.0);
 
         if inc_per_tick >= 1.0 {
             self.cooldown_secs = 0.15;

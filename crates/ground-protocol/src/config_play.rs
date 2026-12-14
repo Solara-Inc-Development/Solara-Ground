@@ -511,14 +511,17 @@ pub const DATA_COMPONENT_ENCHANTMENTS_ID: i32 = 13;
 pub const DATA_COMPONENT_REPAIR_COST_ID: i32 = 19;
 pub const DATA_COMPONENT_GLINT_OVERRIDE_ID: i32 = 21;
 pub const DATA_COMPONENT_STORED_ENCHANTMENTS_ID: i32 = 45;
+pub const DATA_COMPONENT_POTION_CONTENTS_ID: i32 = 53;
 
-/// Rich decoded MC `26.3` `ItemStack` carrying damage, enchantments, repair cost, glint & custom name.
+/// Rich decoded MC `26.3` `ItemStack` carrying damage, enchantments, repair cost, potion contents, glint & custom name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DecodedItemStack {
     pub item_id: u32,
     pub count: u8,
     pub damage: u16,
     pub repair_cost: u8,
+    pub potion_id: Option<u8>,
+    pub custom_potion_color: Option<i32>,
     pub enchantments: Vec<(u8, u8)>,
     pub glint_override: Option<bool>,
     pub custom_name: Option<String>,
@@ -530,22 +533,29 @@ impl DecodedItemStack {
         if let Some(ov) = self.glint_override {
             return ov;
         }
-        !self.enchantments.is_empty()
+        !self.enchantments.is_empty() || self.potion_id.is_some_and(|pid| pid >= 4)
     }
 }
 
-/// Decoded partial `SET_ENTITY_DATA` (`0x65`) update covering player pose/air/fire, AgeableMob baby flag,
-/// Sheep sheared bit, and ExperienceOrb XP value.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Decoded partial `SET_ENTITY_DATA` (`0x65`) update covering player pose/air/fire/effects,
+/// AgeableMob baby flag, Sheep sheared bit, ExperienceOrb XP value, AreaEffectCloud, and Arrow colors.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct EntityMetadataUpdate {
     pub has_shared_flags: bool,
     pub on_fire: bool,
     pub sneaking: bool,
     pub sprinting: bool,
+    pub invisible: bool,
+    pub glowing: bool,
     pub air_supply: Option<i32>,
     pub is_baby: Option<bool>,
     pub sheared: Option<bool>,
     pub xp_value: Option<i32>,
+    pub cloud_radius: Option<f32>,
+    pub cloud_waiting: Option<bool>,
+    pub cloud_color: Option<i32>,
+    pub arrow_effect_color: Option<i32>,
+    pub item_potion: Option<(u32, Option<u8>)>,
 }
 
 /// Bitfield flags for MC `26.3` `ServerboundPlayerInputPacket` (`c2s::PLAYER_INPUT = 0x2B`).
@@ -1123,10 +1133,16 @@ pub enum PlayServerEvent {
         on_fire: bool,
         sneaking: bool,
         sprinting: bool,
+        invisible: bool,
+        glowing: bool,
         air_supply: Option<i32>,
         is_baby: Option<bool>,
         sheared: Option<bool>,
         xp_value: Option<i32>,
+        cloud_radius: Option<f32>,
+        cloud_color: Option<u32>,
+        arrow_effect_color: Option<i32>,
+        item_potion: Option<u8>,
     },
     EntityEvent {
         entity_id: i32,
@@ -1495,10 +1511,16 @@ pub async fn read_next_play_event(conn: &mut ClientConnection) -> ProtocolResult
                         on_fire: meta.on_fire,
                         sneaking: meta.sneaking,
                         sprinting: meta.sprinting,
+                        invisible: meta.invisible,
+                        glowing: meta.glowing,
                         air_supply: meta.air_supply,
                         is_baby: meta.is_baby,
                         sheared: meta.sheared,
                         xp_value: meta.xp_value,
+                        cloud_radius: meta.cloud_radius,
+                        cloud_color: meta.cloud_color.map(|c| c as u32),
+                        arrow_effect_color: meta.arrow_effect_color,
+                        item_potion: meta.item_potion.and_then(|(_, p)| p),
                     });
                 }
                 return Ok(PlayServerEvent::Other(pkt_id));
@@ -1648,6 +1670,25 @@ pub fn read_optional_item_stack_full(r: &mut PacketReader<'_>) -> ProtocolResult
                 DATA_COMPONENT_GLINT_OVERRIDE_ID => {
                     out.glint_override = Some(r.read_bool()?);
                 }
+                DATA_COMPONENT_POTION_CONTENTS_ID => {
+                    if r.read_bool()? {
+                        out.potion_id = Some(r.read_varint()?.clamp(0, 255) as u8);
+                    }
+                    if r.read_bool()? {
+                        out.custom_potion_color = Some(r.read_i32()?);
+                    }
+                    let custom_fx_len = r.read_varint()?.clamp(0, 16) as usize;
+                    for _ in 0..custom_fx_len {
+                        let _eff = r.read_varint()?;
+                        skip_mob_effect_details(r, 0)?;
+                    }
+                    if r.read_bool()? {
+                        let cname = r.read_string(256)?;
+                        if !cname.is_empty() && out.custom_name.is_none() {
+                            out.custom_name = Some(cname);
+                        }
+                    }
+                }
                 4 => {}
                 _ => break,
             }
@@ -1660,6 +1701,21 @@ pub fn read_optional_item_stack_full(r: &mut PacketReader<'_>) -> ProtocolResult
         }
     }
     Ok(out)
+}
+
+fn skip_mob_effect_details(r: &mut PacketReader<'_>, depth: u8) -> ProtocolResult<()> {
+    if depth >= 4 {
+        return Ok(());
+    }
+    let _amplifier = r.read_varint()?;
+    let _duration = r.read_varint()?;
+    let _ambient = r.read_bool()?;
+    let _show_particles = r.read_bool()?;
+    let _show_icon = r.read_bool()?;
+    if r.read_bool()? {
+        skip_mob_effect_details(r, depth + 1)?;
+    }
+    Ok(())
 }
 
 fn nbt_text_to_plain(tag: &crate::nbt::NbtTag) -> String {
@@ -1722,6 +1778,8 @@ pub fn decode_entity_metadata_ext(r: &mut PacketReader<'_>) -> Option<EntityMeta
                     out.on_fire |= (b & 0x01) != 0;
                     out.sneaking |= (b & 0x02) != 0;
                     out.sprinting |= (b & 0x08) != 0;
+                    out.invisible |= (b & 0x20) != 0;
+                    out.glowing |= (b & 0x40) != 0;
                     saw_any = true;
                 } else if index == 18 {
                     // Sheep DATA_WOOL_ID (bit 0x10 = sheared)
@@ -1744,18 +1802,51 @@ pub fn decode_entity_metadata_ext(r: &mut PacketReader<'_>) -> Option<EntityMeta
                     // ExperienceOrb DATA_VALUE
                     out.xp_value = Some(v);
                     saw_any = true;
+                } else if index == 11 && serializer_id == 1 {
+                    // Arrow ID_EFFECT_COLOR
+                    out.arrow_effect_color = Some(v);
+                    saw_any = true;
                 }
             }
             3 => {
-                let _ = r.read_f32().ok()?;
+                let f = r.read_f32().ok()?;
+                if index == 8 {
+                    // AreaEffectCloud DATA_RADIUS
+                    out.cloud_radius = Some(f);
+                    saw_any = true;
+                }
+            }
+            7 => {
+                // ITEM_STACK
+                let st = read_optional_item_stack_full(r).ok()?;
+                if index == 8 {
+                    out.item_potion = Some((st.item_id, st.potion_id));
+                    saw_any = true;
+                }
             }
             8 => {
                 // BOOLEAN
                 let b = r.read_bool().ok()?;
-                if index == 16 {
+                if index == 9 {
+                    // AreaEffectCloud DATA_WAITING
+                    out.cloud_waiting = Some(b);
+                    saw_any = true;
+                } else if index == 16 {
                     // AgeableMob DATA_BABY_ID
                     out.is_baby = Some(b);
                     saw_any = true;
+                }
+            }
+            9 => {
+                // PARTICLE
+                let ptype = r.read_varint().ok()?;
+                if ptype == 28 || ptype == 27 || ptype == 104 {
+                    // ColorParticleOption / TintedLeaves (i32 color)
+                    let argb = r.read_i32().ok()?;
+                    if index == 10 {
+                        out.cloud_color = Some(argb);
+                        saw_any = true;
+                    }
                 }
             }
             _ => break,
@@ -2128,5 +2219,40 @@ mod tests {
         assert_eq!(ir.read_varint().unwrap(), 0);
         assert_eq!(ir.read_u8().unwrap(), 0);
         assert!(!ir.read_bool().unwrap());
+
+        // Phase 19: PotionContents component + AreaEffectCloud metadata
+        let mut pw = PacketWriter::new();
+        pw.write_varint(1);
+        pw.write_varint(1271);
+        pw.write_varint(1);
+        pw.write_varint(0);
+        pw.write_varint(DATA_COMPONENT_POTION_CONTENTS_ID);
+        pw.write_bool(true);
+        pw.write_varint(13); // swiftness
+        pw.write_bool(false);
+        pw.write_varint(0);
+        pw.write_bool(false);
+        let mut pr = PacketReader::new(pw.as_slice());
+        let pst = read_optional_item_stack_full(&mut pr).unwrap();
+        assert_eq!(pst.potion_id, Some(13));
+        assert!(pst.has_glint());
+
+        let mut cw = PacketWriter::new();
+        cw.write_u8(8);
+        cw.write_varint(3);
+        cw.write_f32(3.0);
+        cw.write_u8(9);
+        cw.write_varint(8);
+        cw.write_bool(false);
+        cw.write_u8(10);
+        cw.write_varint(9);
+        cw.write_varint(28);
+        cw.write_i32(0xFF33_EBFFu32 as i32);
+        cw.write_u8(0xFF);
+        let mut cr = PacketReader::new(cw.as_slice());
+        let cmeta = decode_entity_metadata_ext(&mut cr).unwrap();
+        assert_eq!(cmeta.cloud_radius, Some(3.0));
+        assert_eq!(cmeta.cloud_waiting, Some(false));
+        assert_eq!(cmeta.cloud_color, Some(0xFF33_EBFFu32 as i32));
     }
 }

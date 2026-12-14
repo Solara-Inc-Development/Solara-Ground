@@ -71,10 +71,57 @@ impl ClientEffects {
     }
 
     pub fn speed_multiplier(&self) -> f32 {
+        let mut mul = 1.0f32;
+        if let Some(e) = self.active.iter().find(|e| e.effect_id == effect_id::SPEED) {
+            mul *= 1.0 + 0.20 * f32::from(e.amplifier + 1);
+        }
+        if let Some(e) = self
+            .active
+            .iter()
+            .find(|e| e.effect_id == effect_id::SLOWNESS)
+        {
+            mul *= (1.0 - 0.15 * f32::from(e.amplifier + 1)).max(0.10);
+        }
+        mul
+    }
+
+    pub fn mining_speed_multiplier(&self, in_water: bool) -> f32 {
+        let mut mul = 1.0f32;
+        if let Some(e) = self.active.iter().find(|e| e.effect_id == effect_id::HASTE) {
+            mul *= 1.0 + 0.20 * f32::from(e.amplifier + 1);
+        } else if in_water
+            && let Some(e) = self
+                .active
+                .iter()
+                .find(|e| e.effect_id == effect_id::CONDUIT_POWER)
+        {
+            mul *= 1.0 + 0.20 * f32::from(e.amplifier + 1);
+        }
+        if let Some(e) = self
+            .active
+            .iter()
+            .find(|e| e.effect_id == effect_id::MINING_FATIGUE)
+        {
+            mul *= match e.amplifier {
+                0 => 0.30,
+                1 => 0.09,
+                _ => 0.01,
+            };
+        }
+        mul
+    }
+
+    pub fn jump_velocity_bonus(&self) -> f32 {
         self.active
             .iter()
-            .find(|e| e.effect_id == effect_id::SPEED)
-            .map_or(1.0, |e| 1.0 + 0.20 * f32::from(e.amplifier + 1))
+            .find(|e| e.effect_id == effect_id::JUMP_BOOST)
+            .map_or(0.0, |e| 0.10 * f32::from(e.amplifier + 1))
+    }
+
+    pub fn has_slow_falling(&self) -> bool {
+        self.active
+            .iter()
+            .any(|e| e.effect_id == effect_id::SLOW_FALLING)
     }
 
     pub fn has_night_vision(&self) -> bool {
@@ -83,20 +130,17 @@ impl ClientEffects {
             .any(|e| e.effect_id == effect_id::NIGHT_VISION)
     }
 
+    pub fn has_blindness_or_darkness(&self) -> bool {
+        self.active
+            .iter()
+            .any(|e| matches!(e.effect_id, effect_id::BLINDNESS | effect_id::DARKNESS))
+    }
+
     pub fn hud_badges(&self) -> Vec<(String, [u8; 4])> {
         self.active
             .iter()
             .map(|e| {
-                let (tag, color) = match e.effect_id {
-                    effect_id::SPEED => ("SPEED", [92, 212, 250, 245]),
-                    effect_id::STRENGTH => ("STRENGTH", [242, 88, 88, 245]),
-                    effect_id::REGENERATION => ("REGEN", [248, 126, 198, 245]),
-                    effect_id::RESISTANCE => ("RESIST", [176, 188, 208, 245]),
-                    effect_id::NIGHT_VISION => ("NIGHT VIS", [112, 242, 148, 245]),
-                    effect_id::HASTE => ("HASTE", [246, 208, 84, 245]),
-                    effect_id::JUMP_BOOST => ("JUMP", [132, 246, 118, 245]),
-                    _ => ("EFFECT", [190, 168, 248, 245]),
-                };
+                let (tag, color) = ground_data::mob_effect_badge(e.effect_id);
                 let secs = e.remaining_secs.ceil().max(1.0) as u32;
                 (format!("{tag} {secs}S"), color)
             })

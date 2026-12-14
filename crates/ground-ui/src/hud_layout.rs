@@ -69,6 +69,7 @@ pub struct UiSlotDisplay {
     pub top_color: [u8; 4],
     pub side_color: [u8; 4],
     pub enchanted: bool,
+    pub potion_id: Option<u8>,
     pub ench_count: u8,
     pub enchants: [(u8, u8); MAX_UI_ENCHANTMENTS],
     pub custom_name_len: u8,
@@ -128,6 +129,7 @@ pub enum ContainerMenuKind {
     Furnace,
     Smoker,
     BlastFurnace,
+    BrewingStand,
     Enchantment,
     Anvil,
     Grindstone,
@@ -140,6 +142,7 @@ impl ContainerMenuKind {
             5 => Some(Self::DoubleChest),
             8 => Some(Self::Anvil),
             10 => Some(Self::BlastFurnace),
+            11 => Some(Self::BrewingStand),
             12 => Some(Self::Crafting),
             13 => Some(Self::Enchantment),
             14 => Some(Self::Furnace),
@@ -155,6 +158,7 @@ impl ContainerMenuKind {
             Self::Chest => 63,
             Self::DoubleChest => 90,
             Self::Enchantment => 38,
+            Self::BrewingStand => 41,
             Self::Anvil | Self::Grindstone | Self::Furnace | Self::Smoker | Self::BlastFurnace => {
                 39
             }
@@ -294,6 +298,7 @@ pub struct ContainerWindowModel {
     pub slots: Vec<UiSlotDisplay>,
     pub carried: UiSlotDisplay,
     pub furnace_data: [i16; 4], // [burn_left, burn_max, cook_prog, cook_total]
+    pub brewing_data: [i16; 4], // [brew_time, fuel, total_brew_time, total_fuel]
     pub enchant_costs: [i16; 3], // CONTAINER_SET_DATA 0..=2
     pub enchant_clue_ids: [i16; 3], // CONTAINER_SET_DATA 4..=6
     pub enchant_clue_lvls: [i16; 3], // CONTAINER_SET_DATA 7..=9
@@ -403,6 +408,14 @@ pub fn container_slot_rects(sw: f32, sh: f32, menu: ContainerMenuKind) -> Vec<(u
             out.push((2, [gx + 224.0, cy + 23.0, cell, cell])); // output
             py + 168.0
         }
+        ContainerMenuKind::BrewingStand => {
+            out.push((0, [gx + 96.0, py + 98.0, cell, cell])); // left bottle
+            out.push((1, [gx + 158.0, py + 114.0, cell, cell])); // center bottle
+            out.push((2, [gx + 220.0, py + 98.0, cell, cell])); // right bottle
+            out.push((3, [gx + 158.0, py + 36.0, cell, cell])); // top ingredient
+            out.push((4, [gx + 28.0, py + 36.0, cell, cell])); // top-left fuel
+            py + 168.0
+        }
         ContainerMenuKind::Furnace
         | ContainerMenuKind::Smoker
         | ContainerMenuKind::BlastFurnace => {
@@ -459,6 +472,7 @@ pub fn container_slot_rects(sw: f32, sh: f32, menu: ContainerMenuKind) -> Vec<(u
         ContainerMenuKind::Chest => 27,
         ContainerMenuKind::DoubleChest => 54,
         ContainerMenuKind::Enchantment => 2,
+        ContainerMenuKind::BrewingStand => 5,
         ContainerMenuKind::Anvil
         | ContainerMenuKind::Grindstone
         | ContainerMenuKind::Furnace
@@ -1913,6 +1927,67 @@ pub fn build_full_ui_vertices(m: &HudModel) -> Vec<UiVertex> {
             );
         }
 
+        // Brewing Stand fuel gauge + active brew arrow + bubbles (`SET_CONTAINER_DATA`)
+        if m.container.menu == ContainerMenuKind::BrewingStand {
+            let brew_left = f32::from(m.container.brewing_data[0].max(0));
+            let fuel = f32::from(m.container.brewing_data[1].max(0));
+            let total_brew = f32::from(m.container.brewing_data[2].max(1));
+            let total_fuel = f32::from(m.container.brewing_data[3].max(1));
+            let fuel_ratio = (fuel / total_fuel).clamp(0.0, 1.0);
+            let brew_ratio = if brew_left > 0.0 {
+                (1.0 - brew_left / total_brew).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+
+            // Fuel bar next to blaze slot
+            push_rect_px(
+                &mut out,
+                sw,
+                sh,
+                [px + 96.0, py + 52.0, 36.0, 10.0],
+                [16, 18, 24, 240],
+            );
+            if fuel_ratio > 0.0 {
+                push_rect_px(
+                    &mut out,
+                    sw,
+                    sh,
+                    [px + 96.0, py + 52.0, (36.0 * fuel_ratio).max(2.0), 10.0],
+                    [250, 168, 42, 255],
+                );
+            }
+            // Brew progress bar between reagent & bottles
+            push_rect_px(
+                &mut out,
+                sw,
+                sh,
+                [px + 228.0, py + 44.0, 14.0, 44.0],
+                [16, 18, 24, 240],
+            );
+            if brew_ratio > 0.0 {
+                push_rect_px(
+                    &mut out,
+                    sw,
+                    sh,
+                    [px + 228.0, py + 44.0, 14.0, (44.0 * brew_ratio).max(2.0)],
+                    [102, 242, 198, 255],
+                );
+            }
+            push_text_px(
+                &mut out,
+                (sw, sh),
+                (px + 28.0, py + 84.0),
+                1.2,
+                &format!(
+                    "FUEL {}/{}",
+                    m.container.brewing_data[1].max(0),
+                    m.container.brewing_data[3].max(20)
+                ),
+                [248, 192, 92, 235],
+            );
+        }
+
         // Furnace burn flame & cook progress bars (`SET_CONTAINER_DATA`)
         if matches!(
             m.container.menu,
@@ -2030,7 +2105,24 @@ pub fn build_full_ui_vertices(m: &HudModel) -> Vec<UiVertex> {
             let title_line = s
                 .custom_name_str()
                 .map(|c| c.to_ascii_uppercase())
-                .unwrap_or_else(|| s.label.to_ascii_uppercase());
+                .unwrap_or_else(|| {
+                    if let Some(pid) = s.potion_id {
+                        let (_, pname) = ground_data::potion_color_and_name(pid);
+                        if s.item_id == ground_data::generated_items::id::SPLASH_POTION {
+                            format!("SPLASH POTION OF {pname}")
+                        } else if s.item_id == ground_data::generated_items::id::LINGERING_POTION {
+                            format!("LINGERING POTION OF {pname}")
+                        } else if s.item_id == ground_data::generated_items::id::TIPPED_ARROW {
+                            format!("ARROW OF {pname}")
+                        } else if pid == 0 {
+                            "WATER BOTTLE".to_owned()
+                        } else {
+                            format!("POTION OF {pname}")
+                        }
+                    } else {
+                        s.label.to_ascii_uppercase()
+                    }
+                });
             let mut ench_lines: Vec<String> = s
                 .enchantments_slice()
                 .iter()

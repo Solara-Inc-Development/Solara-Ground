@@ -1708,6 +1708,48 @@ fn build_procedural_state_visual(state_id: u32, bare: &str, cmaps: &BiomeColorma
         return StateVisual::CustomModel(Arc::new(q));
     }
 
+    // 12c2. Brewing Stand (stone foot, golden Blaze Rod central pillar, and 3 diagonal bottle holders)
+    if bare == "brewing_stand" {
+        let mut q = Vec::with_capacity(24);
+        // Stone base feet
+        push_proc_box(
+            &mut q,
+            [1.0, 0.0, 1.0],
+            [15.0, 2.0, 15.0],
+            u16::from(LAYER_TINTED_SOLID),
+            u16::from(LAYER_TINTED_SOLID),
+            TintSource::Fixed([108, 108, 114, 255]),
+            true,
+        );
+        // Central blaze rod stand
+        push_proc_box(
+            &mut q,
+            [7.0, 2.0, 7.0],
+            [9.0, 14.0, 9.0],
+            u16::from(LAYER_TINTED_SOLID),
+            u16::from(LAYER_TINTED_SOLID),
+            TintSource::Fixed([242, 184, 48, 255]),
+            true,
+        );
+        // 3 radial bottle arms
+        for (x0, z0, x1, z1) in [
+            (2.0f32, 7.0f32, 7.0f32, 9.0f32),
+            (9.0, 4.0, 14.0, 6.0),
+            (9.0, 10.0, 14.0, 12.0),
+        ] {
+            push_proc_box(
+                &mut q,
+                [x0, 9.5, z0],
+                [x1, 11.5, z1],
+                u16::from(LAYER_TINTED_SOLID),
+                u16::from(LAYER_TINTED_SOLID),
+                TintSource::Fixed([218, 146, 36, 255]),
+                true,
+            );
+        }
+        return StateVisual::CustomModel(Arc::new(q));
+    }
+
     // 12d. Enchanting Table (`12/16`-tall obsidian slab + crimson top cloth + turquoise diamond accents)
     if bare == "enchanting_table" {
         let mut q = Vec::with_capacity(18);
@@ -1961,6 +2003,8 @@ mod tests {
             max_y_7 > max_y_0 + 0.5,
             "mature wheat should be taller than sprout"
         );
+        let brew_st = generated_blocks::default_state_by_name("brewing_stand").unwrap();
+        assert!(!reg.is_opaque_full_cube(brew_st));
 
         let table = generated_blocks::default_state_by_name("enchanting_table").unwrap();
         let anvil = generated_blocks::default_state_by_name("anvil").unwrap();

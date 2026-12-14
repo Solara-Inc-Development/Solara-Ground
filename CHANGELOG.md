@@ -4,7 +4,17 @@ All notable milestones, architectural additions, and verified changes in `Solara
 
 ---
 
-## [Phase 18 — Stage 1 Finale: Enchanting, Anvil & Grindstone Screens, Glint Shader, XP Orbs, Crop Stages & Baby Mob Models] — 2026-12-14
+## [Phase 19 — Brewing Stand GUI, All `40` Effect Icons, Splash/Lingering Clouds & Tipped Arrows] — 2026-12-15
+### Added
+- Expanded `crates/ground-data/src/lib.rs` with `mob_effect_badge` covering all `40/40` MC `26.3` `Registries.MOB_EFFECT` entries (`0..=39`), `potion_color_and_name` covering all `46/46` `Registries.POTION` definitions (`0..=45`), and `entity_hitbox` entries for `SPLASH_POTION`, `LINGERING_POTION`, and `AREA_EFFECT_CLOUD`.
+- Expanded `crates/ground-effects/src/lib.rs` and wired into `ground-world` (`PlayerBody::step_with_effects`, `ClientMiningTracker::step_with_effect_mult`) & `ground-client` for `Speed`/`Slowness` movement scaling, `Jump Boost` jump velocity, `Slow Falling` reduced gravity, `Haste`/`Conduit Power`/`Mining Fatigue` mining speed, and `Blindness`/`Darkness` detection.
+- Upgraded `crates/ground-protocol/src/config_play.rs` with `DATA_COMPONENT_POTION_CONTENTS_ID=53` (`potion_id`, `custom_potion_color`, potion glint), `skip_mob_effect_details`, and `EntityMetadataUpdate` serializers `3`/`7`/`8`/`9` (`cloud_radius`, `cloud_waiting`, `cloud_color`, `arrow_effect_color`, `item_potion`, `invisible`, `glowing`) with round-trip tests.
+- Added procedural 3D `brewing_stand` model in `crates/ground-world/src/block_models.rs`, potion splash bursts & swirling area cloud emitters (`LEVEL_EVENT 2002`) in `crates/ground-particles/src/lib.rs`, interactive `ContainerMenuKind::BrewingStand` (`menu_type=11`, `5` station slots, Blaze Powder fuel bar, brewing progress arrow & potion tooltips) in `crates/ground-ui/src/hud_layout.rs`, and `SPLASH_POTION` / `LINGERING_POTION` / `AREA_EFFECT_CLOUD` / tinted `ARROW` 3D rendering in `crates/ground-render/src/lib.rs`.
+- Wired `ContainerData` for Brewing Stand (`0..=3`), `LEVEL_EVENT(2002)` splash particles, effect physics/mining multipliers, potion drinking/throwing `USE_ITEM`, and Phase 19 Section 12 live E2E assertions in `crates/ground-client/src/main.rs` (`41/41` tests + all 5 live E2E modes passing, `0` warnings across both feature sets).
+
+---
+
+## [Phase 18 — Stage 1 Finale: Enchanting, Anvil & Grindstone Screens, Glint Shader, XP Orbs, Crop Stages & Baby Mob Models] — 2026-12-14 (`0dced4a`)
 ### Added
 - Upgraded `crates/ground-protocol/src/config_play.rs` with `DecodedItemStack` (decoding MC `26.3` `DATA_COMPONENT_TYPE` `damage=3`, `custom_name=6`, `enchantments=13`, `repair_cost=19`, `glint_override=21`, `stored_enchantments=45`, `has_glint()`), `EntityMetadataUpdate` (`DATA_BABY_ID=16`, Sheep `DATA_WOOL_ID=18`, `EXPERIENCE_ORB` `DATA_VALUE=8`), `PlayServerEvent::EntityEvent`, and encoders `encode_container_button_click` (`0x11`), `encode_rename_item` (`0x31`), and `encode_interact_entity` (`0x1A`) with round-trip tests.
 - Added procedural non-cube models in `crates/ground-world/src/block_models.rs` for all crop growth stages (`wheat`/`carrots`/`potatoes` `0..=7`, `beetroots` `0..=3`), `farmland` (`moisture=0..=7`), `enchanting_table`, `anvil`/`chipped_anvil`/`damaged_anvil`, and `grindstone`; marked crops passable in `physics.rs` and `0.0` hardness in `mining.rs`.

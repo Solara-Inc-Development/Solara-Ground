@@ -54,12 +54,13 @@ pub const HUD_HOTBAR_BLOCKS: [u32; 9] = [
     generated_blocks::default_state::GLOWSTONE,
 ];
 
-/// Rich item payload synced from `ground-client` to `ground-render` (damage, enchantments, glint, custom name).
+/// Rich item payload synced from `ground-client` to `ground-render` (damage, enchantments, potion contents, glint, custom name).
 #[derive(Debug, Clone, Default)]
 pub struct SceneItemStack {
     pub item_id: u32,
     pub count: u8,
     pub damage: u16,
+    pub potion_id: Option<u8>,
     pub enchantments: Vec<(u8, u8)>,
     pub glint: bool,
     pub custom_name: Option<String>,
@@ -140,6 +141,10 @@ pub enum RenderSceneUpdate {
     },
     LoveHeartParticles(Vec3),
     BoneMealParticles([i32; 3]),
+    PotionSplashParticles {
+        pos: Vec3,
+        rgba: [u8; 4],
+    },
     WeatherRain(bool),
     Experience {
         progress: f32,
@@ -447,7 +452,8 @@ const fn ui_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
-/// Snapshot of a visible remote player, Overworld mob (with baby/sheared state), or XP orb rendered in 3D.
+/// Snapshot of a visible remote player, Overworld mob (with baby/sheared state), XP orb,
+/// thrown potion, tipped arrow, or lingering `AreaEffectCloud` rendered in 3D.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RemoteEntityVisual {
     pub entity_id: i32,
@@ -458,6 +464,10 @@ pub struct RemoteEntityVisual {
     pub is_baby: bool,
     pub sheared: bool,
     pub xp_value: i32,
+    pub cloud_radius: f32,
+    pub effect_color: Option<[u8; 4]>,
+    pub invisible: bool,
+    pub glowing: bool,
 }
 
 pub type RemotePlayerVisual = RemoteEntityVisual;
@@ -685,10 +695,14 @@ pub fn build_scene_entities_particles_and_outline_mesh_with_cracks(
         Vec::with_capacity(entities.len() * 216 + particles.len() * 36 + cracks.len() * 288 + 648);
 
     for e in entities.iter().chain(local_player.as_ref()) {
+        if e.invisible && !e.glowing {
+            continue;
+        }
         let yaw_rad = e.yaw_deg.to_radians();
         match e.entity_type {
             generated_entities::id::ARROW => {
-                // 3D wooden shaft + steel arrowhead + white feather fletching!
+                let fletching = e.effect_color.unwrap_or([246, 248, 252, 255]);
+                // 3D wooden shaft + steel arrowhead + tinted/white feather fletching!
                 push_oriented_box(
                     &mut verts,
                     &mut indices,
@@ -714,7 +728,54 @@ pub fn build_scene_entities_particles_and_outline_mesh_with_cracks(
                     yaw_rad,
                     Vec3::new(-0.06, -0.06, -0.40),
                     Vec3::new(0.06, 0.06, -0.30),
-                    [246, 248, 252, 255],
+                    fletching,
+                );
+            }
+            generated_entities::id::SPLASH_POTION | generated_entities::id::LINGERING_POTION => {
+                let c = e.effect_color.unwrap_or([120, 175, 250, 255]);
+                let spin = (e.entity_id as f32) * 0.7 + e.yaw_deg.to_radians();
+                let pos = e.feet_pos + Vec3::new(0.0, 0.14, 0.0);
+                // Glass body filled with colored potion + cork neck
+                push_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    pos,
+                    spin,
+                    Vec3::new(-0.11, -0.11, -0.11),
+                    Vec3::new(0.11, 0.10, 0.11),
+                    c,
+                );
+                push_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    pos,
+                    spin,
+                    Vec3::new(-0.05, 0.10, -0.05),
+                    Vec3::new(0.05, 0.18, 0.05),
+                    [224, 236, 248, 230],
+                );
+            }
+            generated_entities::id::AREA_EFFECT_CLOUD => {
+                let c = e.effect_color.unwrap_or([150, 195, 248, 170]);
+                let r = e.cloud_radius.clamp(0.25, 6.0);
+                // Luminous translucent potion mist disc resting above impact ground
+                push_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    e.feet_pos + Vec3::new(0.0, 0.04, 0.0),
+                    0.0,
+                    Vec3::new(-r * 0.72, 0.0, -r * 0.72),
+                    Vec3::new(r * 0.72, 0.10, r * 0.72),
+                    [c[0], c[1], c[2], 145],
+                );
+                push_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    e.feet_pos + Vec3::new(0.0, 0.04, 0.0),
+                    std::f32::consts::FRAC_PI_4,
+                    Vec3::new(-r * 0.65, 0.02, -r * 0.65),
+                    Vec3::new(r * 0.65, 0.12, r * 0.65),
+                    [c[0], c[1], c[2], 110],
                 );
             }
             generated_entities::id::EXPERIENCE_ORB => {
@@ -1423,9 +1484,23 @@ pub fn ui_slot_for_item_damaged(item_id: u32, count: u8, damage: u16) -> UiSlotD
     }
 }
 
-/// Resolves full `UiSlotDisplay` metadata including enchantments, glint flag & custom name!
+/// Resolves full `UiSlotDisplay` metadata including enchantments, potion color/name, glint flag & custom name!
 pub fn ui_slot_for_scene_item(item: &SceneItemStack) -> UiSlotDisplay {
     let mut disp = ui_slot_for_item_damaged(item.item_id, item.count, item.damage);
+    disp.potion_id = item.potion_id;
+    if let Some(pid) = item.potion_id {
+        let (pcol, _) = ground_data::potion_color_and_name(pid);
+        disp.top_color = pcol;
+        disp.side_color = [
+            ((u16::from(pcol[0]) * 3) / 4) as u8,
+            ((u16::from(pcol[1]) * 3) / 4) as u8,
+            ((u16::from(pcol[2]) * 3) / 4) as u8,
+            255,
+        ];
+        if pid >= 4 {
+            disp.enchanted = true;
+        }
+    }
     if !item.enchantments.is_empty() {
         disp.set_enchantments(&item.enchantments);
     }
@@ -2471,6 +2546,11 @@ impl VoxelRenderer {
         self.rebuild_entity_and_outline_buffers();
     }
 
+    pub fn spawn_potion_splash(&mut self, pos: Vec3, rgba: [u8; 4]) {
+        self.particle_world.spawn_potion_splash(pos, rgba);
+        self.rebuild_entity_and_outline_buffers();
+    }
+
     pub fn set_weather_rain(&mut self, raining: bool) {
         self.particle_world.set_raining(raining);
     }
@@ -2556,8 +2636,18 @@ impl VoxelRenderer {
                 );
             }
         }
-        let had_active =
-            !self.particle_world.particles().is_empty() || self.particle_world.is_raining();
+        let mut has_cloud_emitters = false;
+        for e in &self.entities_cache {
+            if e.entity_type == generated_entities::id::AREA_EFFECT_CLOUD {
+                let col = e.effect_color.unwrap_or([150, 195, 248, 220]);
+                self.particle_world
+                    .spawn_potion_cloud(e.feet_pos, e.cloud_radius.max(0.5), col);
+                has_cloud_emitters = true;
+            }
+        }
+        let had_active = has_cloud_emitters
+            || !self.particle_world.particles().is_empty()
+            || self.particle_world.is_raining();
         if had_active {
             self.particle_world.step(dt, camera_pos);
             self.rebuild_entity_and_outline_buffers();
@@ -4860,6 +4950,7 @@ impl ApplicationHandler for VoxelApp {
                                     c.slots = vec![UiSlotDisplay::default(); menu.total_slots()];
                                     c.carried = UiSlotDisplay::default();
                                     c.furnace_data = [0, 0, 0, 60];
+                                    c.brewing_data = [0, 0, 400, 20];
                                     c.enchant_costs = [0; 3];
                                     c.enchant_clue_ids = [-1; 3];
                                     c.enchant_clue_lvls = [-1; 3];
@@ -4935,6 +5026,12 @@ impl ApplicationHandler for VoxelApp {
                                             ContainerMenuKind::Anvil => {
                                                 if id == 0 {
                                                     c.anvil_cost = value;
+                                                    hud_dirty = true;
+                                                }
+                                            }
+                                            ContainerMenuKind::BrewingStand => {
+                                                if (0..4).contains(&id) {
+                                                    c.brewing_data[id as usize] = value;
                                                     hud_dirty = true;
                                                 }
                                             }
@@ -5073,6 +5170,11 @@ impl ApplicationHandler for VoxelApp {
                             RenderSceneUpdate::BoneMealParticles(pos) => {
                                 if let Some(r) = &mut self.renderer {
                                     r.spawn_bonemeal_sparkles(pos);
+                                }
+                            }
+                            RenderSceneUpdate::PotionSplashParticles { pos, rgba } => {
+                                if let Some(r) = &mut self.renderer {
+                                    r.spawn_potion_splash(pos, rgba);
                                 }
                             }
                             RenderSceneUpdate::WeatherRain(raining) => {
@@ -5688,5 +5790,35 @@ mod tests {
         );
         assert_eq!(orb_v.len(), 48); // inner core cube + outer halo cube
         assert_eq!(orb_i.len(), 72);
+
+        // Phase 19: AreaEffectCloud, SplashPotion, and Tinted Tipped Arrow
+        let (pot_v, _) = build_entities_and_outline_mesh(
+            &[
+                RemoteEntityVisual {
+                    entity_id: 20,
+                    entity_type: generated_entities::id::AREA_EFFECT_CLOUD,
+                    feet_pos: Vec3::new(2.0, 64.0, 2.0),
+                    cloud_radius: 3.0,
+                    effect_color: Some([135, 163, 99, 255]),
+                    ..Default::default()
+                },
+                RemoteEntityVisual {
+                    entity_id: 21,
+                    entity_type: generated_entities::id::SPLASH_POTION,
+                    feet_pos: Vec3::new(3.0, 65.0, 3.0),
+                    effect_color: Some([248, 36, 35, 255]),
+                    ..Default::default()
+                },
+                RemoteEntityVisual {
+                    entity_id: 22,
+                    entity_type: generated_entities::id::ARROW,
+                    feet_pos: Vec3::new(4.0, 65.0, 4.0),
+                    effect_color: Some([51, 235, 255, 255]),
+                    ..Default::default()
+                },
+            ],
+            None,
+        );
+        assert!(pot_v.len() > 100);
     }
 }

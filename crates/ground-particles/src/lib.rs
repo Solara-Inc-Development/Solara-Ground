@@ -170,6 +170,48 @@ impl ParticleWorld {
         }
     }
 
+    /// Spawns potion splash burst particles when a Splash/Lingering Potion shatters (`LEVEL_EVENT 2002`).
+    pub fn spawn_potion_splash(&mut self, origin: Vec3, rgba: [u8; 4]) {
+        for _ in 0..28 {
+            let ang = self.next_f32() * std::f32::consts::TAU;
+            let spd = 1.2 + self.next_f32() * 3.8;
+            let vx = ang.cos() * spd;
+            let vz = ang.sin() * spd;
+            let vy = 1.8 + self.next_f32() * 4.2;
+            let life = 0.45 + self.next_f32() * 0.45;
+            self.push_capped(Particle {
+                pos: origin,
+                vel: Vec3::new(vx, vy, vz),
+                half_extents: Vec3::splat(0.065),
+                color: [rgba[0], rgba[1], rgba[2], 235],
+                gravity_scale: 0.85,
+                life_left: life,
+            });
+        }
+    }
+
+    /// Spawns swirling lingering potion cloud particles within `radius` around an `AreaEffectCloud`.
+    pub fn spawn_potion_cloud(&mut self, origin: Vec3, radius: f32, rgba: [u8; 4]) {
+        let r = radius.clamp(0.3, 6.0);
+        for _ in 0..6 {
+            let ang = self.next_f32() * std::f32::consts::TAU;
+            let dist = self.next_f32().sqrt() * r;
+            let ox = ang.cos() * dist;
+            let oz = ang.sin() * dist;
+            let oy = self.next_f32() * 0.35;
+            let vy = 0.25 + self.next_f32() * 0.45;
+            let life = 0.45 + self.next_f32() * 0.35;
+            self.push_capped(Particle {
+                pos: origin + Vec3::new(ox, oy, oz),
+                vel: Vec3::new(0.0, vy, 0.0),
+                half_extents: Vec3::splat(0.075),
+                color: [rgba[0], rgba[1], rgba[2], 215],
+                gravity_scale: 0.0,
+                life_left: life,
+            });
+        }
+    }
+
     /// Advances active particles and spawns falling Overworld 3D rain streaks around `camera_pos`.
     pub fn step(&mut self, dt: f32, camera_pos: Vec3) {
         let dt = dt.clamp(0.0, 0.1);

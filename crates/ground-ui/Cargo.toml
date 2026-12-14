@@ -6,3 +6,4 @@ license.workspace = true
 
 [dependencies]
 bytemuck.workspace = true
+ground-data.workspace = true

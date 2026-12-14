@@ -374,6 +374,23 @@ impl PlayerBody {
         want_sneak: bool,
         dt: f64,
     ) {
+        self.step_with_effects(world, wish_vel_xz, jump, want_sneak, 1.0, 0.0, false, dt);
+    }
+
+    /// Advances physics with crouching and active potion modifiers (`Speed`/`Slowness`,
+    /// `Jump Boost` vertical velocity bonus, and `Slow Falling` reduced downward acceleration).
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_with_effects(
+        &mut self,
+        world: &ClientWorldMap,
+        wish_vel_xz: [f64; 2],
+        jump: bool,
+        want_sneak: bool,
+        speed_mult: f64,
+        jump_bonus_mps: f64,
+        slow_falling: bool,
+        dt: f64,
+    ) {
         let can_stand =
             !Aabb::from_feet_height(self.feet_pos, PLAYER_HEIGHT).intersects_solid(world);
         self.sneaking = want_sneak || (self.sneaking && !can_stand);
@@ -408,8 +425,8 @@ impl PlayerBody {
         } else {
             1.0
         };
-        let eff_wish_x = wish_vel_xz[0] * sneak_mult;
-        let eff_wish_z = wish_vel_xz[1] * sneak_mult;
+        let eff_wish_x = wish_vel_xz[0] * sneak_mult * speed_mult.max(0.0);
+        let eff_wish_z = wish_vel_xz[1] * sneak_mult * speed_mult.max(0.0);
 
         if self.on_ladder {
             self.velocity[0] = eff_wish_x.clamp(-2.8, 2.8);
@@ -450,10 +467,15 @@ impl PlayerBody {
             self.velocity[0] = eff_wish_x;
             self.velocity[2] = eff_wish_z;
             if jump && self.on_ground {
-                self.velocity[1] = JUMP_VELOCITY_MPS;
+                self.velocity[1] = (JUMP_VELOCITY_MPS + jump_bonus_mps).max(1.0);
                 self.on_ground = false;
             }
-            self.velocity[1] = (self.velocity[1] + GRAVITY_MPS2 * dt).max(TERMINAL_VELOCITY_MPS);
+            let (grav, term) = if slow_falling && self.velocity[1] <= 0.0 {
+                (GRAVITY_MPS2 * 0.14, -2.5)
+            } else {
+                (GRAVITY_MPS2, TERMINAL_VELOCITY_MPS)
+            };
+            self.velocity[1] = (self.velocity[1] + grav * dt).max(term);
         }
 
         let dy = self.velocity[1] * dt;

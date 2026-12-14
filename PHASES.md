@@ -1,6 +1,6 @@
 # PHASES.md — Solara-Ground Development Phases (`Phase 0` – `Phase 45`)
 
-> **Overall Progress:** `19 / 46` Phases (`Stage 0 & Stage 1: Phases 0–18` Complete; `Phases 19–45` Planned)  
+> **Overall Progress:** `20 / 46` Phases (`Stage 0`, `Stage 1`, and `Phase 19` Complete; `Phases 20–45` Planned)  
 > **Structure:** `7` Stages (`Stage 0` – `Stage 6`) — **Playable-First**: Stage 1 delivers a fully playable client before later stages add more content.  
 > **Target:** Complete, optimized Vanilla Minecraft: Java Edition `26.3` (`777`) client
 
@@ -33,14 +33,14 @@
 | **Phase 15** | Sloped Flowing Water/Lava Mesher, Underwater Fog, Oxygen HUD, Fire Overlay & Buckets | **Completed** (`60faeaa`) |
 | **Phase 16** | Pure-Rust `.ogg` Streaming 3D Audio (`sounds.json`) & `64x64` Player Skins/Capes | **Completed** (`c23ad23`) |
 | **Phase 17** | Title Screen (Singleplayer via local server + Multiplayer server list), Options/Keybinds Menu (`options.txt`) & Full `F3` Debug Screen | **Completed** (`ee1dc46`) |
-| **Phase 18** | Enchanting, Anvil & Grindstone Screens, Enchanted Glint Shader, XP Orbs, Crop Stages & Baby Mob Models | **Completed** (2026-12-14) |
+| **Phase 18** | Enchanting, Anvil & Grindstone Screens, Enchanted Glint Shader, XP Orbs, Crop Stages & Baby Mob Models | **Completed** (`0dced4a`) |
 
-## Stage 2 — Beat-the-Game Progression: Nether, End, Bosses & Mobility (`Phases 19–25`) — NEXT STAGE
+## Stage 2 — Beat-the-Game Progression: Nether, End, Bosses & Mobility (`Phases 19–25`) — IN PROGRESS
 
 | Phase | Title | Status |
 | :--- | :--- | :--- |
-| **Phase 19** | Brewing Stand GUI, All `40` Effect Icons, Splash/Lingering Clouds & Tipped Arrows | Planned (next, on approval) |
-| **Phase 20** | Boat, Minecart & Rail Meshes, Mount Controls/Camera, Leads & 3D Fishing Bobber + Line | Planned |
+| **Phase 19** | Brewing Stand GUI, All `40` Effect Icons, Splash/Lingering Clouds & Tipped Arrows | **Completed** (2026-12-15) |
+| **Phase 20** | Boat, Minecart & Rail Meshes, Mount Controls/Camera, Leads & 3D Fishing Bobber + Line | Planned (next, on approval) |
 | **Phase 21** | Nether Portal Shader & Transition, Nether Fog/Lighting & Biome Particles | Planned |
 | **Phase 22** | Wither Model + Bossbar, Nether Mob Models, Smithing GUI + Armor Trims & Beacon Beam | Planned |
 | **Phase 23** | End Starfield Sky, Multi-Part **Ender Dragon** Rig, End Crystal Beams & Death Rays | Planned |

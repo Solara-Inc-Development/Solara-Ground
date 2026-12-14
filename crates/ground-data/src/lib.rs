@@ -24,7 +24,89 @@ pub const fn entity_hitbox(entity_type: u32) -> (f32, f32) {
         generated_entities::id::CHICKEN => (0.4, 0.7),
         generated_entities::id::SPIDER => (1.4, 0.9),
         generated_entities::id::ITEM => (0.25, 0.25),
+        generated_entities::id::SPLASH_POTION | generated_entities::id::LINGERING_POTION => {
+            (0.25, 0.25)
+        }
+        generated_entities::id::AREA_EFFECT_CLOUD => (6.0, 0.5),
         _ => (0.8, 1.5),
+    }
+}
+
+/// Canonical `(short_hud_tag, rgba_color)` for all `40` MC `26.3` `minecraft:mob_effect` IDs (`0..=39`).
+pub const fn mob_effect_badge(effect_id: u32) -> (&'static str, [u8; 4]) {
+    match effect_id {
+        0 => ("SPEED", [51, 235, 255, 245]),
+        1 => ("SLOWNESS", [139, 175, 224, 245]),
+        2 => ("HASTE", [217, 192, 67, 245]),
+        3 => ("FATIGUE", [110, 100, 42, 245]),
+        4 => ("STRENGTH", [255, 199, 0, 245]),
+        5 => ("INST HEAL", [248, 36, 35, 245]),
+        6 => ("INST DMG", [169, 101, 106, 245]),
+        7 => ("JUMP", [253, 255, 132, 245]),
+        8 => ("NAUSEA", [138, 62, 128, 245]),
+        9 => ("REGEN", [248, 126, 198, 245]),
+        10 => ("RESIST", [176, 188, 208, 245]),
+        11 => ("FIRE RES", [255, 153, 0, 245]),
+        12 => ("WATER BR", [152, 218, 192, 245]),
+        13 => ("INVIS", [235, 235, 242, 245]),
+        14 => ("BLIND", [92, 92, 108, 245]),
+        15 => ("NIGHT VIS", [194, 255, 102, 245]),
+        16 => ("HUNGER", [118, 148, 104, 245]),
+        17 => ("WEAKNESS", [122, 128, 122, 245]),
+        18 => ("POISON", [135, 163, 99, 245]),
+        19 => ("WITHER", [140, 118, 108, 245]),
+        20 => ("HP BOOST", [248, 125, 35, 245]),
+        21 => ("ABSORB", [82, 138, 232, 245]),
+        22 => ("SATURAT", [248, 72, 72, 245]),
+        23 => ("GLOWING", [178, 196, 112, 245]),
+        24 => ("LEVITATE", [206, 255, 255, 245]),
+        25 => ("LUCK", [89, 193, 6, 245]),
+        26 => ("BAD LUCK", [192, 164, 77, 245]),
+        27 => ("SLOW FALL", [243, 207, 185, 245]),
+        28 => ("CONDUIT", [29, 194, 209, 245]),
+        29 => ("DOLPHIN", [136, 163, 190, 245]),
+        30 => ("BAD OMEN", [52, 164, 116, 245]),
+        31 => ("HERO", [68, 255, 68, 245]),
+        32 => ("DARKNESS", [82, 78, 92, 245]),
+        33 => ("TRIAL OMN", [22, 166, 166, 245]),
+        34 => ("RAID OMEN", [222, 64, 88, 245]),
+        35 => ("WIND CHG", [189, 201, 255, 245]),
+        36 => ("WEAVING", [156, 138, 120, 245]),
+        37 => ("OOZING", [153, 255, 163, 245]),
+        38 => ("INFESTED", [140, 155, 140, 245]),
+        39 => ("NAUTILUS", [62, 178, 192, 245]),
+        _ => ("EFFECT", [190, 168, 248, 245]),
+    }
+}
+
+/// Returns `(rgba_tint, upper_display_name)` for all `46` MC `26.3` `minecraft:potion` IDs (`0..=45`).
+pub const fn potion_color_and_name(potion_id: u8) -> ([u8; 4], &'static str) {
+    match potion_id {
+        0 => ([56, 93, 198, 255], "WATER"),
+        1 => ([56, 93, 198, 255], "MUNDANE"),
+        2 => ([56, 93, 198, 255], "THICK"),
+        3 => ([56, 93, 198, 255], "AWKWARD"),
+        4 | 5 => ([194, 255, 102, 255], "NIGHT VISION"),
+        6 | 7 => ([240, 240, 246, 255], "INVISIBILITY"),
+        8..=10 => ([253, 255, 132, 255], "LEAPING"),
+        11 | 12 => ([255, 153, 0, 255], "FIRE RESISTANCE"),
+        13..=15 => ([51, 235, 255, 255], "SWIFTNESS"),
+        16..=18 => ([139, 175, 224, 255], "SLOWNESS"),
+        19..=21 => ([168, 92, 232, 255], "TURTLE MASTER"),
+        22 | 23 => ([152, 218, 192, 255], "WATER BREATHING"),
+        24 | 25 => ([248, 36, 35, 255], "HEALING"),
+        26 | 27 => ([169, 64, 72, 255], "HARMING"),
+        28..=30 => ([135, 163, 99, 255], "POISON"),
+        31..=33 => ([205, 92, 171, 255], "REGENERATION"),
+        34..=36 => ([255, 199, 0, 255], "STRENGTH"),
+        37 | 38 => ([120, 128, 120, 255], "WEAKNESS"),
+        39 => ([89, 193, 6, 255], "LUCK"),
+        40 | 41 => ([243, 207, 185, 255], "SLOW FALLING"),
+        42 => ([189, 201, 255, 255], "WIND CHARGED"),
+        43 => ([140, 122, 108, 255], "WEAVING"),
+        44 => ([153, 255, 163, 255], "OOZING"),
+        45 => ([140, 155, 140, 255], "INFESTED"),
+        _ => ([56, 93, 198, 255], "POTION"),
     }
 }
 
